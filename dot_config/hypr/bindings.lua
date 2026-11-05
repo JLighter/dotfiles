@@ -85,8 +85,9 @@ end
 -- Une seule exception : SUPER+ALT+SPACE. Depuis Omarchy 4.5 il ouvre la grille
 -- d'apps du dock (`omarchy-shell omarchy.dock apps`), pas une route du menu, et
 -- on garde ce lanceur natif : il s'habille par les jetons [menu] de
--- ~/.config/omarchy/themed/shell.toml.tpl, sans clone a resynchroniser. La
--- route `apps` du menu reste joignable depuis sa racine.
+-- ~/.config/omarchy/themed/shell.toml.tpl, sans clone a resynchroniser.
+-- L'entree Apps de la racine du menu ouvre d'ailleurs cette meme grille : en
+-- 4.5 c'est une action (`omarchy-shell omarchy.dock apps`), plus une route.
 local menu_bindings = {
   { keys = "SUPER + SPACE",                description = "Omarchy menu",    route = "root" },
   { keys = "SUPER + SHIFT + code:201",     description = "Omarchy menu",    route = "root" },

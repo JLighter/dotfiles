@@ -41,7 +41,7 @@ Tous dans `Menu.qml`. Objectif : que le menu parle la même langue que la barre.
 | Glyphe de ligne | `selectedText` / `foreground`, `iconLarge` | `accent` / `foreground`, `icon` |
 | Libellé | `selectedText` sous curseur, `heading` | `foreground` toujours, `body` |
 | Chevron | `selectedText`, opacité 0.36 | `accent` / `mutedColor`, opacité pleine |
-| Champ de filtre | `foreground` + opacité, `heading` | `foreground` / `mutedColor`, `title` |
+| Champ de filtre | `foreground` + opacité, `heading` | `foreground` / `mutedColor`, `heading` |
 | Hauteurs de ligne | 50 / 58 | 38 / 48 |
 | `ConfirmDialog` | `selectedBackground` / `selectedText` | `accent` / `background` |
 
@@ -62,7 +62,7 @@ et seule la présentation manquait.
 | En-tête | `FilterInput` (TextInput) + invite « Titre… » | loupe + fil d'Ariane en pastille + `FilterInput` + invite « Search… » + caret |
 | Caret | masqué par `FilterInput` (délégué vide) | dessiné à la main, calé sur `filterInput.contentWidth` |
 | Titre du menu courant | placeholder de l'en-tête | pastille `crumb`, à gauche de la saisie |
-| Échelle de la saisie | `title` | `heading` |
+| Échelle de la saisie | `heading` (`title` avant la 4.5) | `heading` |
 | Chemin d'un résultat | sous-titre, ligne doublée à 48 | colonne de droite, ligne simple |
 | Sous-titre sous le libellé | recherche **et** dmenu | dmenu seul |
 | Frontière de recherche | filet anonyme (`section === "drilldown"`) | bandeau nommé, via `sectionFor()` |
@@ -153,7 +153,7 @@ omarchy-shell shell call local.menu item apps.nautilus-autorun-software     # ok
 - `MenuModel.js` : correctif des lignes perdues pendant la réécriture du fichier
   de menu (omacom/omarchy#16268), gardes plus rapides, logiciels installés grisés
   dans Install au lieu d'être cachés.
-- Dérive après resynchro : 513 lignes, comme avant — les trois couches seules.
+- Dérive après resynchro : 518 lignes, comme avant — les trois couches seules.
 
 ### Ce que la resynchro du 2026-08-15 avait rapporté
 
@@ -184,8 +184,8 @@ diff ~/.config/omarchy/plugins/local.menu/Menu.qml \
      /usr/share/omarchy/shell/plugins/menu/Menu.qml
 ```
 
-Elle doit valoir ~500 lignes — les deux couches d'habillage et l'en-tête, rien
-d'autre (~121 pour la seule couche 1, avant la forme Raycast). Si le chiffre
+Elle doit valoir ~510 lignes (518 après la resynchro 4.5.0) — les trois
+couches, rien d'autre (~121 pour la seule couche 1, avant la forme Raycast). Si le chiffre
 explose, c'est que l'amont a bougé : resynchroniser plutôt que patcher.
 
 Le prix de la couche 2 est là : la resynchro coûte désormais deux passes de

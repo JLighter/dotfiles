@@ -31,7 +31,7 @@ import "MenuModel.js" as MenuModel
 // ~/.config/hypr/bindings.lua) ; un `omarchy menu` tape a la main ouvre encore
 // le menu natif.
 //
-// Resynchronise le 2026-08-15 contre Omarchy 4.0.0.alpha — voir UPSTREAM.md
+// Resynchronise le 2026-11-05 contre Omarchy 4.5.0 — voir UPSTREAM.md
 // pour la marche a suivre et la liste des points d'habillage.
 Item {
   id: root
@@ -1820,8 +1820,7 @@ Item {
                 Text {
                   textFormat: Text.PlainText
                   width: parent.width
-                  // A parent path's separator points along the reading direction.
-                  text: Commons.I18n.rightToLeft && row.kind !== "dmenu" ? row.detail.replace(/ › /g, " ‹ ") : row.detail
+                  text: row.detail
                   visible: row.kind === "dmenu" && row.detail.length > 0
                   color: root.foreground
                   opacity: 0.52
@@ -1838,7 +1837,9 @@ Item {
               Text {
                 id: pathText
                 visible: root.filterText.length > 0 && row.kind !== "dmenu" && row.detail.length > 0
-                text: row.detail
+                textFormat: Text.PlainText
+                // A parent path's separator points along the reading direction.
+                text: Commons.I18n.rightToLeft ? row.detail.replace(/ › /g, " ‹ ") : row.detail
                 color: root.mutedColor
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.bodySmall

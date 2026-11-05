@@ -51,9 +51,8 @@ BarWidget {
   readonly property int haloInsetY: bar && bar.islandPaddingY !== undefined ? bar.islandPaddingY : 0
 
   // `Hyprland.monitors` se remplit a la demande : tant que personne n'a reclame
-  // un moniteur, la liste est vide. On les amorce tous des le depart, sinon le
-  // calcul de la tranche ci-dessous verrait un seul ecran au demarrage et
-  // placerait les deux barres sur la meme tranche.
+  // un moniteur, la liste est vide. On les amorce tous des le depart, pour que
+  // `monitorNameOf()` sache rattacher chaque workspace a son ecran.
   Component.onCompleted: {
     for (var i = 0; i < Quickshell.screens.length; i++) Hyprland.monitorFor(Quickshell.screens[i])
   }
@@ -70,13 +69,19 @@ BarWidget {
 
   // Les événements Hyprland qui peuvent changer la composition de la barre.
   // Volontairement plus large que ce que l'on affiche : un événement de trop ne
-  // coûte qu'un recalcul de cinq pastilles, un événement manquant laisse une
-  // barre mensongère.
+  // coûte qu'un recalcul d'une dizaine de pastilles, un événement manquant
+  // laisse une barre mensongère.
+  //
+  // `changeworkspaceid` et `configreloaded` viennent d'Omarchy 4.5 : son
+  // réconciliateur (monitor-workspaces.lua) renumérote les workspaces à chaque
+  // reload, et quand un workspace change d'écran (SUPER+SHIFT+ALT+flèche) il
+  // l'adopte dans le bloc d'arrivée sous un nouvel identifiant.
   readonly property var workspaceEvents: [
     "workspace", "workspacev2",
     "createworkspace", "createworkspacev2",
     "destroyworkspace", "destroyworkspacev2",
     "moveworkspace", "moveworkspacev2",
+    "changeworkspaceid", "configreloaded",
     "focusedmon", "urgent"
   ]
 
@@ -88,7 +93,11 @@ BarWidget {
 
       // `Hyprland.workspaces` se remplit paresseusement, comme `monitors` plus
       // haut : on relit l'état par IPC avant de réveiller les bindings, sinon
-      // ils recalculeraient sur un modèle périmé.
+      // ils recalculeraient sur un modèle périmé. Les moniteurs aussi, comme le
+      // widget natif : Quickshell attribue tout changement de workspace à
+      // l'écran qui a le focus, et rate celui sur lequel un écran se rabat
+      // quand le sien part ailleurs.
+      Hyprland.refreshMonitors()
       Hyprland.refreshWorkspaces()
       root.revision++
     }

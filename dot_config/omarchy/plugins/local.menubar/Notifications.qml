@@ -87,6 +87,10 @@ BarWidget {
     ? "Ne pas déranger · clic droit pour réactiver"
     : "Notifications · clic : rejouer · droit : ne pas déranger · milieu : tout effacer"
 
+  // La barre recopie le texte au survol : un clic droit sous le curseur bascule
+  // le mode sans quitter la cloche, il faut donc lui redonner le nouveau texte.
+  onTooltipChanged: if (button.containsMouse && root.bar) root.bar.showTooltip(root, root.tooltip)
+
   // Meme gabarit que Network et Displays : une boite de glyphe de largeur fixe
   // entre deux gouttieres egales, pour que l'ilot ne tressaute pas quand le
   // glyphe change avec le mode.

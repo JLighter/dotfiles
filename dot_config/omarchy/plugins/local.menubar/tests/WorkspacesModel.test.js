@@ -2,7 +2,7 @@
 //
 // Les pastilles affichent leur numero en kanji (numeration japonaise
 // traditionnelle) plutot qu'en chiffres arabes. Deux sources de numeros :
-// les slots 1..slotsPerScreen de l'ecran, et l'identifiant reel d'un workspace
+// les slots 1..10 du bloc de l'ecran, et l'identifiant reel d'un workspace
 // hors tranche, qui peut depasser 10.
 
 const assert = require("node:assert/strict")
