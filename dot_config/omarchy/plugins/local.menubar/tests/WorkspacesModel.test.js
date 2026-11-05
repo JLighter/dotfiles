@@ -87,3 +87,116 @@ test("AC-WS-03 : une valeur absente ne leve pas et ne donne pas un libelle vide"
     assert.notEqual(label, "")
   }
 })
+
+// --- Workspaces par ecran, version Omarchy 4.5 -------------------------------
+//
+// Depuis la 4.5, Omarchy decoupe lui-meme les workspaces par ecran
+// (default/hypr/monitor-workspaces.lua) : un bloc de dix identifiants par ecran
+// physique, 1..10, 11..20, etc. L'attribution vit dans
+// ~/.local/state/omarchy/monitor-workspaces, une ligne
+// `bloc<TAB>connecteur<TAB>identite` par ecran. La barre reproduit la regle du
+// widget natif (shell/plugins/bar/widgets/Workspaces.qml) : les cinq premiers
+// slots du bloc toujours, les autres s'ils existent, puis les invites.
+
+const STATE = "0\tDP-2\tASUS VG249Q3A R9LMTF215028\n1\tDP-3\tASUS VG249Q3A R9LMTF213861\n"
+
+// --- AC-WS-04 : le fichier d'etat donne le bloc de chaque connecteur ---------
+
+test("AC-WS-04 : chaque ligne associe un connecteur a son bloc", () => {
+  assert.deepEqual(Model.parseBlocks(STATE), { "DP-2": 0, "DP-3": 1 })
+})
+
+test("AC-WS-04 : une ligne malformee, sans connecteur ou au bloc non numerique est ignoree", () => {
+  const text = "garbage\n2\t\tecran debranche\nx\tHDMI-A-1\tidentite\n3\tDP-1\n1\tDP-3\tok\n"
+  assert.deepEqual(Model.parseBlocks(text), { "DP-3": 1 })
+})
+
+test("AC-WS-04 : un fichier absent ou vide ne donne aucun bloc, sans lever", () => {
+  assert.deepEqual(Model.parseBlocks(""), {})
+  assert.deepEqual(Model.parseBlocks(undefined), {})
+  assert.deepEqual(Model.parseBlocks(null), {})
+})
+
+// --- AC-WS-05 : identifiant global <-> bloc et slot --------------------------
+
+test("AC-WS-05 : un identifiant se decompose en bloc et en slot 1..10", () => {
+  assert.equal(Model.blockOf(1, 10), 0)
+  assert.equal(Model.blockOf(10, 10), 0)
+  assert.equal(Model.blockOf(11, 10), 1)
+  assert.equal(Model.slotOf(10, 10), 10)
+  assert.equal(Model.slotOf(16, 10), 6)
+})
+
+// --- AC-WS-06 : quel bloc montre cette barre ---------------------------------
+
+test("AC-WS-06 : le bloc de l'ecran vient du fichier d'etat", () => {
+  assert.equal(Model.blockFor(Model.parseBlocks(STATE), "DP-3", 3, 10), 1)
+})
+
+test("AC-WS-06 : sans entree pour l'ecran, on prend le bloc du workspace qu'il affiche", () => {
+  assert.equal(Model.blockFor({}, "DP-3", 14, 10), 1)
+})
+
+test("AC-WS-06 : sans entree ni workspace actif, la barre montre le premier bloc", () => {
+  assert.equal(Model.blockFor({}, "DP-3", -1, 10), 0)
+})
+
+// --- AC-WS-07 : les pastilles d'un ecran -------------------------------------
+
+function ids(entries) { return entries.map((entry) => entry.id) }
+
+test("AC-WS-07 : les cinq premiers slots du bloc sont toujours la, meme vides", () => {
+  const entries = Model.workspaceEntries({ block: 1, slots: 10, monitorName: "DP-3", workspaces: [] })
+  assert.deepEqual(ids(entries), [11, 12, 13, 14, 15])
+  assert.deepEqual(entries.map((entry) => entry.label), ["一", "二", "三", "四", "五"])
+})
+
+test("AC-WS-07 : un slot 6..10 n'apparait que s'il existe, etiquete par son slot", () => {
+  const entries = Model.workspaceEntries({
+    block: 1, slots: 10, monitorName: "DP-3",
+    workspaces: [{ id: 17, monitorName: "DP-3" }]
+  })
+  assert.deepEqual(ids(entries), [11, 12, 13, 14, 15, 17])
+  assert.equal(entries[5].label, "七")
+})
+
+test("AC-WS-07 : un invite present sur cet ecran vient apres le bloc, sous son identifiant reel", () => {
+  const entries = Model.workspaceEntries({
+    block: 1, slots: 10, monitorName: "DP-3",
+    workspaces: [{ id: 8, monitorName: "DP-3" }, { id: 12, monitorName: "DP-3" }]
+  })
+  assert.deepEqual(ids(entries), [11, 12, 13, 14, 15, 8])
+  assert.equal(entries[5].label, "八")
+})
+
+test("AC-WS-07 : un invite d'un autre ecran n'apparait pas", () => {
+  const entries = Model.workspaceEntries({
+    block: 1, slots: 10, monitorName: "DP-3",
+    workspaces: [{ id: 8, monitorName: "DP-2" }]
+  })
+  assert.deepEqual(ids(entries), [11, 12, 13, 14, 15])
+})
+
+test("AC-WS-07 : un invite dont l'ecran est inconnu n'apparait sur aucune barre", () => {
+  const entries = Model.workspaceEntries({
+    block: 0, slots: 10, monitorName: "",
+    workspaces: [{ id: 14, monitorName: "" }]
+  })
+  assert.deepEqual(ids(entries), [1, 2, 3, 4, 5])
+})
+
+test("AC-WS-07 : les workspaces speciaux (id <= 0) sont ignores", () => {
+  const entries = Model.workspaceEntries({
+    block: 0, slots: 10, monitorName: "DP-2",
+    workspaces: [{ id: -98, monitorName: "DP-2" }, { id: 0, monitorName: "DP-2" }]
+  })
+  assert.deepEqual(ids(entries), [1, 2, 3, 4, 5])
+})
+
+test("AC-WS-07 : un workspace ne figure qu'une fois, meme liste deux fois", () => {
+  const entries = Model.workspaceEntries({
+    block: 0, slots: 10, monitorName: "DP-2",
+    workspaces: [{ id: 3, monitorName: "DP-2" }, { id: 7, monitorName: "DP-2" }, { id: 7, monitorName: "DP-2" }]
+  })
+  assert.deepEqual(ids(entries), [1, 2, 3, 4, 5, 7])
+})

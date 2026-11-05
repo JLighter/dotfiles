@@ -35,8 +35,97 @@ function kanjiNumeral(value) {
   return text + DIGITS[rest]
 }
 
+// --- Workspaces par ecran (Omarchy 4.5) --------------------------------------
+//
+// Omarchy decoupe les workspaces par ecran physique dans
+// default/hypr/monitor-workspaces.lua : un bloc de `slots` identifiants par
+// ecran, 1..10 pour le bloc 0, 11..20 pour le bloc 1, etc. Ce qui suit reprend
+// la regle du widget natif shell/plugins/bar/widgets/Workspaces.qml, pour que
+// cette barre et les touches SUPER+1..0 designent les memes workspaces.
+
+// Toujours affiches, meme vides : la barre ne se decale pas quand on ferme le
+// dernier client d'un workspace. Le natif en montre cinq, on s'y aligne.
+var PINNED_SLOTS = 5
+
+// ~/.local/state/omarchy/monitor-workspaces : `bloc<TAB>connecteur<TAB>identite`.
+// Une ligne illisible ou sans connecteur (ecran debranche) ne dit rien de
+// l'ecran qui porte cette barre : on l'ignore plutot que de lever.
+function parseBlocks(text) {
+  var blocks = {}
+  var lines = String(text || "").split("\n")
+
+  for (var i = 0; i < lines.length; i++) {
+    var fields = lines[i].split("\t")
+    if (fields.length < 3 || fields[1] === "") continue
+    if (!/^\d+$/.test(fields[0])) continue
+    blocks[fields[1]] = parseInt(fields[0], 10)
+  }
+
+  return blocks
+}
+
+function blockOf(id, slots) {
+  return Math.floor((id - 1) / slots)
+}
+
+function slotOf(id, slots) {
+  return (id - 1) % slots + 1
+}
+
+// Tant que Hyprland n'a pas ecrit le fichier, l'ecran est dans le bloc du
+// workspace qu'il affiche ; a defaut, dans le premier.
+function blockFor(blocks, monitorName, activeId, slots) {
+  if (blocks && Object.prototype.hasOwnProperty.call(blocks, monitorName)) return blocks[monitorName]
+  return activeId > 0 ? blockOf(activeId, slots) : 0
+}
+
+// Les pastilles d'un ecran : les PINNED_SLOTS premiers slots de son bloc, puis
+// ceux de 6 a 10 qui existent, etiquetes par leur slot. Viennent ensuite les
+// invites, workspaces d'un autre bloc poses sur cet ecran (ceux d'un ecran
+// debranche), sous leur identifiant reel pour qu'ils se distinguent.
+//
+// `workspaces` : [{ id, monitorName }]. Un ecran inconnu ("") ne se rattache a
+// aucune barre, et les workspaces speciaux (id <= 0) ne se selectionnent pas
+// comme un workspace normal.
+function workspaceEntries(options) {
+  var slots = options.slots
+  var base = options.block * slots
+  var monitorName = String(options.monitorName || "")
+  var workspaces = options.workspaces || []
+
+  var own = []
+  for (var slot = 1; slot <= PINNED_SLOTS; slot++) own.push(base + slot)
+
+  var guests = []
+  for (var i = 0; i < workspaces.length; i++) {
+    var id = workspaces[i].id
+    if (typeof id !== "number" || id <= 0) continue
+
+    if (blockOf(id, slots) === options.block) {
+      if (own.indexOf(id) === -1) own.push(id)
+    } else if (monitorName !== "" && workspaces[i].monitorName === monitorName) {
+      if (guests.indexOf(id) === -1) guests.push(id)
+    }
+  }
+
+  function ascending(left, right) { return left - right }
+  own.sort(ascending)
+  guests.sort(ascending)
+
+  return own.map(function(id) {
+    return { id: id, label: kanjiNumeral(slotOf(id, slots)) }
+  }).concat(guests.map(function(id) {
+    return { id: id, label: kanjiNumeral(id) }
+  }))
+}
+
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
-    kanjiNumeral: kanjiNumeral
+    kanjiNumeral: kanjiNumeral,
+    parseBlocks: parseBlocks,
+    blockOf: blockOf,
+    slotOf: slotOf,
+    blockFor: blockFor,
+    workspaceEntries: workspaceEntries
   }
 }
