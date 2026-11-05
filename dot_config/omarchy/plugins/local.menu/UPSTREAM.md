@@ -9,11 +9,15 @@ menu natif — à condition de repointer les raccourcis (voir plus bas).
 
 ## Resynchronisation
 
-Dernière : **2026-08-15**, contre Omarchy `4.0.0.alpha` (`omarchy-dev`
-`4.0.0.r1744.gf002044`).
+Dernière : **2026-11-05**, contre Omarchy `4.5.0`. Précédente : 2026-08-15,
+contre `omarchy-dev` `4.0.0.r1744.gf002044`.
 
 La méthode : recopier `Menu.qml` et `MenuModel.js` depuis le natif, puis
-réappliquer les points d'habillage listés ci-dessous. **Ne pas fusionner à la
+réappliquer les points d'habillage listés ci-dessous. Aide mécanique utilisée
+pour la 4.5 : une fusion à trois voies (`git merge-file --diff3`) entre le
+clone, le `Menu.qml` de la base précédente (pris dans le dépôt omacom/omarchy à
+son commit) et le nouveau natif, puis contrôle **point par point** des tables
+ci-dessous. Les conflits se règlent couche par couche, jamais en bloc. **Ne pas fusionner à la
 main** : l'amont réécrit régulièrement la mécanique, et `Menu.qml` +
 `MenuModel.js` doivent être repris **ensemble** — le QML appelle des fonctions du
 modèle qui changent de nom d'une version à l'autre (`keywordTextMatches` est
@@ -54,8 +58,9 @@ et seule la présentation manquait.
 
 | Point | Avant | Ici |
 |---|---|---|
-| Largeur de carte | `Style.space(300)`, 520 pour deux routes | `Style.space(560)` pour toutes |
-| En-tête | un `Text` : titre du menu, puis texte tapé | loupe + fil d'Ariane en pastille + saisie + caret |
+| Largeur de carte | `Style.space(300)`, 520 pour trois routes | `Style.space(560)` pour toutes |
+| En-tête | `FilterInput` (TextInput) + invite « Titre… » | loupe + fil d'Ariane en pastille + `FilterInput` + invite « Search… » + caret |
+| Caret | masqué par `FilterInput` (délégué vide) | dessiné à la main, calé sur `filterInput.contentWidth` |
 | Titre du menu courant | placeholder de l'en-tête | pastille `crumb`, à gauche de la saisie |
 | Échelle de la saisie | `title` | `heading` |
 | Chemin d'un résultat | sous-titre, ligne doublée à 48 | colonne de droite, ligne simple |
@@ -104,7 +109,8 @@ Le `Loader` s'active dès que l'hôte ne fournit rien. Il ne doit pas attendre
 l'injection de `shell` : constaté sous 4.0.5, `shell` vaut encore `null` quand
 le menu s'ouvre, et la liste resterait vide. Une fois le correctif amont
 installé (PR omacom/omarchy#15692), la copie n'est plus chargée dès que `shell`
-porte la bibliothèque de l'hôte.
+porte la bibliothèque de l'hôte. **Toujours nécessaire en 4.5.0** : `shell.qml`
+teste encore `Array.isArray(manifest.kinds)`.
 
 `tests/omarchy-menu-applibrary.test.sh` surveille la couche : il échoue si une
 mise à jour d'Omarchy change `AppLibrary.qml` ou `AppSearch.js` (les recopier),
@@ -122,16 +128,34 @@ Pour retirer la couche, dans `Menu.qml` :
 Supprimer les copies sans le `Loader` casse tout le menu : le type
 `AppLibrary` n'existerait plus.
 
-Pour vérifier à l'exécution, ouvrir d'abord le sous-menu Apps (les lignes ne
-sont fusionnées qu'à ce moment), puis comparer une entrée visible à une entrée
+Pour vérifier à l'exécution : depuis la 4.5, l'entrée Apps du menu est une
+action qui ouvre la grille du dock (`omarchy-shell omarchy.dock apps`) ; les
+lignes d'apps ne servent plus qu'à la recherche globale. Ouvrir le menu, charger
+les fournisseurs de recherche, puis comparer une entrée visible à une entrée
 masquée. `item` renvoie `[object Object]` pour une ligne existante, `ok` sinon :
 
 ```bash
-omarchy-shell shell call local.menu item apps.chromium                      # [object Object]
+omarchy-shell shell toggle local.menu '{"menu":"root"}'
+omarchy-shell shell call local.menu loadProvidersForSearch x
+omarchy-shell shell call local.menu item apps.google-chrome                 # [object Object]
 omarchy-shell shell call local.menu item apps.nautilus-autorun-software     # ok (NoDisplay)
 ```
 
-### Ce que cette resynchro a rapporté
+### Ce que la resynchro 4.5.0 a rapporté
+
+- Champ de recherche réel (`FilterInput`, un `TextInput`) : les méthodes de
+  saisie (fcitx5 : japonais, coréen, chinois) y déposent leur texte.
+- Traductions (`Commons.I18n`) et lecture de droite à gauche (chevron `‹`,
+  séparateur de chemin inversé).
+- Nouvelles routes (`appearance.font`, `update.kernel` — larges en amont, à 560
+  ici comme toutes les autres) ; `style` devient `appearance`.
+- L'entrée Apps devient une action vers la grille d'apps du dock.
+- `MenuModel.js` : correctif des lignes perdues pendant la réécriture du fichier
+  de menu (omacom/omarchy#16268), gardes plus rapides, logiciels installés grisés
+  dans Install au lieu d'être cachés.
+- Dérive après resynchro : 513 lignes, comme avant — les trois couches seules.
+
+### Ce que la resynchro du 2026-08-15 avait rapporté
 
 - Désinstallation d'une application depuis le menu (`requestDeleteSelected`,
   `confirmDelete`, `ConfirmDialog`).
@@ -149,7 +173,9 @@ omarchy-shell shell call local.menu item apps.nautilus-autorun-software     # ok
 
 `omarchy.menu` reste le plugin que vise le binaire `omarchy-menu`. Les raccourcis
 Hyprland pointent sur `local.menu` (voir `~/.config/hypr/bindings.lua`) ; un
-`omarchy menu` tapé à la main ouvre encore le menu natif.
+`omarchy menu` tapé à la main ouvre encore le menu natif. Exception voulue :
+SUPER+ALT+SPACE ouvre la grille d'apps native du dock, habillée par les jetons
+[menu] du thème.
 
 Pour mesurer la dérive avant la prochaine resynchro :
 
