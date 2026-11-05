@@ -16,13 +16,6 @@ hl.unbind("SUPER + SHIFT + W")
 o.bind("SUPER + SHIFT + W", "Typora", { launch = "typora --enable-wayland-ime" })
 
 -- ══════════════════════════════════════════════════════════════════════════════
--- Fermeture de fenêtre au CMD+Q, en plus de SUPER+W
--- ══════════════════════════════════════════════════════════════════════════════
--- Le canal edge l'avait par défaut (omacom/omarchy#7767), la 4.0.5 stable non :
--- le geste du Mac disparaissait au passage en stable.
-o.bind("SUPER + Q", "Close window", hl.dsp.window.close())
-
--- ══════════════════════════════════════════════════════════════════════════════
 -- Focus au hjkl, en plus des flèches
 -- ══════════════════════════════════════════════════════════════════════════════
 -- Même modèle mental que la couche mux : ctrl+h/j/k/l chez herdr et Neovim.
@@ -87,10 +80,15 @@ local function local_menu(route)
 end
 
 -- Meme table que $OMARCHY_PATH/default/hypr/bindings/utilities.lua, a la route
--- pres : toute entree ajoutee la-bas devra etre reportee ici.
+-- pres : toute entree `{ menu = … }` ajoutee la-bas devra etre reportee ici.
+--
+-- Une seule exception : SUPER+ALT+SPACE. Depuis Omarchy 4.5 il ouvre la grille
+-- d'apps du dock (`omarchy-shell omarchy.dock apps`), pas une route du menu, et
+-- on garde ce lanceur natif : il s'habille par les jetons [menu] de
+-- ~/.config/omarchy/themed/shell.toml.tpl, sans clone a resynchroniser. La
+-- route `apps` du menu reste joignable depuis sa racine.
 local menu_bindings = {
   { keys = "SUPER + SPACE",                description = "Omarchy menu",    route = "root" },
-  { keys = "SUPER + ALT + SPACE",          description = "Apps menu",       route = "apps" },
   { keys = "SUPER + SHIFT + code:201",     description = "Omarchy menu",    route = "root" },
   { keys = "SUPER + ESCAPE",               description = "System menu",     route = "system" },
   { keys = "SUPER + CTRL + O",             description = "Toggle menu",     route = "toggle" },
@@ -99,7 +97,9 @@ local menu_bindings = {
   { keys = "SUPER + CTRL + S",             description = "Share",           route = "share" },
   { keys = "SUPER + CTRL + R",             description = "Set reminder",    route = "reminder-set" },
   { keys = "SUPER + CTRL + SPACE",         description = "Background switcher", route = "background" },
+  { keys = "SUPER + CTRL + W",             description = "Background switcher", route = "background" },
   { keys = "SUPER + SHIFT + CTRL + SPACE", description = "Theme menu",      route = "theme" },
+  { keys = "SUPER + CTRL + T",             description = "Theme menu",      route = "theme" },
 }
 
 for _, entry in ipairs(menu_bindings) do
@@ -132,3 +132,10 @@ o.bind(
 --
 -- hypr/workspaces.lua garde en revanche les workspaces indépendants par écran,
 -- reposés sur les touches Omarchy.
+
+-- Dictation keys from before Alt + Space and Right Alt became the defaults.
+-- Remove these lines to give the keys back to applications.
+if o.dictation_installed and o.dictation_installed() then
+  o.bind("SUPER + CTRL + X", "Toggle dictation", "omarchy-dictation toggle")
+  o.bind_hold("F9", "Start dictation (push-to-talk)", "omarchy-dictation start", "Stop dictation (push-to-talk)", "omarchy-dictation stop")
+end
