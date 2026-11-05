@@ -14,7 +14,7 @@
           "verticalFormat": "HH\n—\nmm"
         },
         {
-          "id": "omarchy.keyboard-layout"
+          "id": "omarchy.elsewhen"
         },
         {
           "id": "omarchy.weather"
@@ -32,6 +32,9 @@
         }
       ],
       "right": [
+        {
+          "id": "omarchy.keyboard-layout"
+        },
         {
           "id": "omarchy.tray"
         },
@@ -65,9 +68,6 @@
   "plugins": [
     {
       "id": "local.osd"
-    },
-    {
-      "id": "local.notifications"
     },
     {
       "id": "local.menu"

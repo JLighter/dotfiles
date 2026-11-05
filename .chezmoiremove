@@ -17,3 +17,6 @@
 
 # ── Workspaces par écran, natifs depuis Omarchy 4.5 ──────────────────────────
 .config/hypr/workspaces.lua
+
+# ── local.notifications, remplacé par le service natif d'Omarchy 4.5 ─────────
+.config/omarchy/plugins/local.notifications
