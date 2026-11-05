@@ -1,0 +1,5 @@
+# Keychron K3 HE (3434:0e31) : ouvre au seul utilisateur de la session active
+# l'interface 01 (usage page 0xFF60, canal de configuration) pour WebHID
+# (Keychron Launcher). Les autres interfaces (00 clavier, 02 souris, 03 joystick)
+# restent inchangées.
+SUBSYSTEM=="hidraw", ENV{ID_VENDOR_ID}=="3434", ENV{ID_MODEL_ID}=="0e31", ENV{ID_USB_INTERFACE_NUM}=="01", MODE="0660", TAG+="uaccess"

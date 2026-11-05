@@ -4,6 +4,8 @@
 Readme.md
 bootstrap.sh
 tests
+# Fichiers système, posés hors de $HOME par un script de .chezmoiscripts.
+system
 
 # Une session Claude Code ouverte ici pose des fichiers vides à la racine pour
 # empêcher un gestionnaire de paquets de remonter au-dessus du projet. Elle les

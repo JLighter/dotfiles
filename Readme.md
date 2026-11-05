@@ -31,8 +31,9 @@ déclenche automatiquement une seule fois (`run_once_`) :
 | `20-oh-my-zsh`        | oh-my-zsh et les trois plugins zsh                           |
 | `40-default-shell`    | `chsh` vers zsh — demande le mot de passe                    |
 | `70-keymap`           | `localectl set-keymap fr` (console et X11) — `sudo`, Linux   |
+| `75-udev-keychron`    | règle udev WebHID du Keychron K3 HE — `sudo`, Linux          |
 
-Une exception à ce « une seule fois » : `35-herdr-plugins` rejoue à chaque
+Deux exceptions à ce « une seule fois ». D'abord, `35-herdr-plugins` rejoue à chaque
 `apply`. Il installe des plugins dont le dépôt versionne la *déclaration* mais
 pas le *clone* ; celui-ci peut disparaître sans que la déclaration bouge, et
 laisse alors une touche muette.
@@ -43,6 +44,18 @@ officiel (`~/.local/bin`, mis à jour ensuite par `herdr update`), puis le hook
 `~/.claude/skills/herdr` depuis `herdr --skill`. Sa config versionnée :
 `config.toml`, `bin/spawn`, `workspaces/` et `plugins/config/herdr-spawn/config`.
 Le plugin hunk.diff demande en plus le binaire `hunk`, non installé ici.
+
+Ensuite, `75-udev-keychron` (`run_onchange_`) rejoue dès que la règle
+versionnée change. Il copie `system/udev/70-keychron-k3-he.rules` dans
+`/etc/udev/rules.d/`, hors de `$HOME` (d'où son exclusion par
+`.chezmoiignore`). La règle donne le tag `uaccess` à l'interface 01 du
+clavier, son canal de configuration, pour que Keychron Launcher (WebHID)
+puisse l'ouvrir : omacom/omarchy#11036. Les autres interfaces ne changent
+pas. Tout processus de la session peut alors reprogrammer le clavier, pas
+seulement le navigateur. Retirer la règle du dépôt ne la retire pas de
+`/etc` : `sudo rm /etc/udev/rules.d/70-keychron-k3-he.rules && sudo udevadm
+control --reload-rules`, puis rebrancher le clavier. Tests :
+`bash tests/udev-keychron.test.sh`.
 
 Un geste manuel reste, volontairement hors script : le premier lancement de
 Neovim pour LazyVim.

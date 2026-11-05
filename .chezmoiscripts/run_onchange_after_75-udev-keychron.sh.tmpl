@@ -1,0 +1,28 @@
+{{ if eq .chezmoi.os "linux" -}}
+#!/bin/sh
+# Pose la règle udev du Keychron K3 HE dans /etc/udev/rules.d, hors de portée
+# de chezmoi qui n'écrit que dans $HOME. Elle ouvre à la session active le
+# canal de configuration du clavier (interface 01, usage page 0xFF60), sans
+# quoi Keychron Launcher (WebHID) reste sur « HID Device Connected ».
+# Contexte : omacom/omarchy#11036. Test : bash tests/udev-keychron.test.sh.
+#
+# Rejoué quand la règle change (run_onchange_), grâce à son empreinte :
+# {{ include "system/udev/70-keychron-k3-he.rules" | sha256sum }}
+set -eu
+
+SRC="{{ .chezmoi.sourceDir }}/system/udev/70-keychron-k3-he.rules"
+DEST="/etc/udev/rules.d/70-keychron-k3-he.rules"
+
+command -v udevadm >/dev/null 2>&1 || exit 0
+
+if cmp -s "$SRC" "$DEST"; then
+    printf '\033[1;34m::\033[0m Règle udev Keychron déjà en place\n'
+    exit 0
+fi
+
+printf '\033[1;34m::\033[0m Règle udev Keychron : %s\n' "$DEST"
+sudo install -m 644 "$SRC" "$DEST"
+sudo udevadm control --reload-rules
+sudo udevadm trigger --action=change --subsystem-match=hidraw \
+    --property-match=ID_VENDOR_ID=3434
+{{ end -}}
