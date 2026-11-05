@@ -14,3 +14,6 @@
 
 # ── ~/.mcp.json vide, plus utilisé ───────────────────────────────────────────
 .mcp.json
+
+# ── Workspaces par écran, natifs depuis Omarchy 4.5 ──────────────────────────
+.config/hypr/workspaces.lua

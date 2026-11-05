@@ -22,10 +22,6 @@ require("hypr.bindings")
 require("hypr.looknfeel")
 require("hypr.autostart")
 
--- Workspaces indépendants par écran. Chargé après hypr.bindings, dont il
--- remplace les raccourcis de workspaces.
-require("hypr.workspaces")
-
 -- Toggle config flags dynamically.
 require("default.hypr.toggles")
 

@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Layouts
 import Quickshell
 import Quickshell.Hyprland
+import Quickshell.Io
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
@@ -9,21 +10,31 @@ import "WorkspacesModel.js" as Model
 
 // Switcher de workspaces Hyprland, par ecran.
 //
-// Chaque ecran a ses propres `slotsPerScreen` workspaces, et cette barre-ci ne
-// montre que ceux du sien : les deux ecrans affichent donc 一..五 en meme temps.
-// Sous le capot les identifiants restent globaux — Hyprland n'en connait pas
-// d'autres — et l'ecran de droite se voit attribuer la tranche 6..10. Le
-// decoupage est pose par ~/.config/hypr/workspaces.lua, qui epingle chaque
-// tranche a son ecran ; on se contente ici de le refleter, en reetiquetant les
-// pastilles 一..五 pour qu'elles correspondent aux touches SUPER+1..5. Les
-// numeros s'ecrivent en kanji, voir WorkspacesModel.js.
+// Depuis Omarchy 4.5, le decoupage par ecran est natif
+// (default/hypr/monitor-workspaces.lua) : chaque ecran physique possede un bloc
+// de dix identifiants, 1..10 pour le premier, 11..20 pour le suivant, et
+// SUPER+1..0 visent le bloc de l'ecran qui a le focus. L'attribution vit dans
+// ~/.local/state/omarchy/monitor-workspaces. Cette barre la relit et ne montre
+// que le bloc de son ecran, reetiquete 一..十 pour correspondre aux touches.
+// La regle des pastilles est celle du widget natif, voir WorkspacesModel.js.
 BarWidget {
   id: root
   moduleName: "local.menubar.workspaces"
 
-  // Doit valoir SLOTS dans ~/.config/hypr/workspaces.lua : les deux fichiers
-  // decrivent le meme decoupage, l'un pour les touches, l'autre pour l'affichage.
-  property int slotsPerScreen: 5
+  // Doit valoir SLOTS dans $OMARCHY_PATH/default/hypr/monitor-workspaces.lua.
+  readonly property int slots: 10
+
+  // Connecteur -> bloc, tel qu'Omarchy l'ecrit a chaque changement d'ecran.
+  property var blocks: ({})
+
+  FileView {
+    path: (Quickshell.env("XDG_STATE_HOME") || Quickshell.env("HOME") + "/.local/state") + "/omarchy/monitor-workspaces"
+    watchChanges: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: root.blocks = Model.parseBlocks(text())
+    onLoadFailed: root.blocks = Model.parseBlocks("")
+  }
 
   // Ecran qui porte cette instance de la barre, passe par Bar.qml. Sans lui on
   // ne peut pas savoir quelle tranche afficher.
@@ -88,25 +99,13 @@ BarWidget {
     return root.barScreen ? Hyprland.monitorFor(root.barScreen) : null
   }
 
-  // Ecrans de gauche a droite, puis de haut en bas — le meme ordre que
-  // workspaces.lua, pour que la pastille "三" et la touche SUPER+3 designent bien
-  // le meme workspace. On n'ordonne pas par `id`, que Hyprland reattribue au
-  // branchement.
-  readonly property int slotBase: {
-    if (!root.monitor) return 0
-
-    var monitors = Hyprland.monitors.values.slice()
-    monitors.sort(function(left, right) {
-      if (left.x !== right.x) return left.x - right.x
-      if (left.y !== right.y) return left.y - right.y
-      return left.name < right.name ? -1 : 1
-    })
-
-    for (var i = 0; i < monitors.length; i++) {
-      if (monitors[i].name === root.monitor.name) return i * root.slotsPerScreen
-    }
-
-    return 0
+  // Bloc de cet ecran : celui du fichier d'etat, a defaut celui du workspace
+  // qu'il affiche.
+  readonly property int block: {
+    var _ = root.revision
+    var name = root.monitor ? root.monitor.name : ""
+    var active = root.monitor && root.monitor.activeWorkspace ? root.monitor.activeWorkspace.id : -1
+    return Model.blockFor(root.blocks, name, active, root.slots)
   }
 
   // Nom de l'écran qui porte ce workspace.
@@ -135,57 +134,42 @@ BarWidget {
     return null
   }
 
-  // Les `slotsPerScreen` pastilles de cet ecran, etiquetees 一..五 quelle que soit
-  // la tranche. Elles restent toutes visibles meme vides : workspaces.lua les
-  // declare `persistent`, et la barre ne se decale donc pas quand on ferme le
-  // dernier client d'un workspace.
+  // Les pastilles de cet ecran : les cinq premiers slots du bloc meme vides,
+  // les suivants s'ils existent, puis les workspaces d'un autre bloc poses ici
+  // (ceux d'un ecran debranche) — les cacher les rendrait inatteignables a la
+  // souris.
   function slotEntries() {
     // Inscrit `revision` parmi les dépendances du binding qui nous appelle.
     var _ = root.revision
 
-    var base = root.slotBase
-    var entries = []
-
-    for (var slot = 1; slot <= root.slotsPerScreen; slot++) {
-      entries.push({ id: base + slot, label: Model.kanjiNumeral(slot) })
-    }
-
-    // Un workspace hors tranche a pu atterrir sur cet ecran — une regle
-    // applicative, ou un troisieme ecran debranche qui a rendu sa tranche. Le
-    // cacher le rendrait inatteignable a la souris : on l'ajoute a la suite,
-    // sous son identifiant reel pour qu'il se distingue des slots.
-    var name = root.monitor ? root.monitor.name : ""
     var values = Hyprland.workspaces.values
-
+    var workspaces = []
     for (var i = 0; i < values.length; i++) {
-      var workspace = values[i]
-
-      // Les workspaces speciaux (scratchpad) portent un id negatif : on les
-      // ignore, ils ne se selectionnent pas comme un workspace normal.
-      if (workspace.id <= 0) continue
-      if (workspace.id > base && workspace.id <= base + root.slotsPerScreen) continue
-      // Un propriétaire inconnu ne se rattache à aucun écran : on s'abstient
-      // plutôt que de l'afficher sur les deux barres.
-      var owner = root.monitorNameOf(workspace)
-      if (owner === "" || owner !== name) continue
-
-      entries.push({ id: workspace.id, label: Model.kanjiNumeral(workspace.id) })
+      workspaces.push({ id: values[i].id, monitorName: root.monitorNameOf(values[i]) })
     }
 
-    entries.sort(function(left, right) { return left.id - right.id })
-    return entries
+    return Model.workspaceEntries({
+      block: root.block,
+      slots: root.slots,
+      monitorName: root.monitor ? root.monitor.name : "",
+      workspaces: workspaces
+    })
   }
 
   // Hyprland 0.56 a remplace les dispatchers historiques par une API Lua :
   // `hyprctl dispatch workspace 2` renvoie desormais une erreur de syntaxe.
   //
-  // Au clavier c'est l'ecran focus qui decide de la cible ; au clic c'est la
-  // barre cliquee, donc on vise l'identifiant directement. Cliquer la barre de
-  // l'ecran voisin y amene le focus, ce qui est bien l'intention du geste.
+  // Un workspace du bloc passe par `o.workspaces.focus(slot, ecran)`, comme le
+  // widget natif : c'est la barre cliquee qui decide de l'ecran, et Omarchy y
+  // ramene le workspace s'il etait parti ailleurs. Un invite est vise par son
+  // identifiant. Cliquer la barre de l'ecran voisin y amene le focus.
   function focusWorkspace(id) {
     if (!root.bar) return
 
-    root.bar.run("hyprctl dispatch " + Util.shellQuote("hl.dsp.focus({ workspace = \"" + id + "\" })"))
+    var expression = Model.blockOf(id, root.slots) === root.block && root.monitor
+      ? "o.workspaces.focus(" + Model.slotOf(id, root.slots) + ", \"" + root.monitor.name + "\")"
+      : "hl.dsp.focus({ workspace = \"" + id + "\" })"
+    root.bar.run("hyprctl dispatch " + Util.shellQuote(expression))
   }
 
   implicitWidth: grid.implicitWidth

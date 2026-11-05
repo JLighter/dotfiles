@@ -130,8 +130,9 @@ o.bind(
 -- modificateur (SUPER+ALT+F, SUPER+ALT+TAB, SUPER+ALT+chiffre, SUPER+ALT+flèche…)
 -- et qui n'ont pas de traduction sur une couche ALT sans se marcher dessus.
 --
--- hypr/workspaces.lua garde en revanche les workspaces indépendants par écran,
--- reposés sur les touches Omarchy.
+-- Les workspaces indépendants par écran sont natifs depuis Omarchy 4.5
+-- (default/hypr/monitor-workspaces.lua) : SUPER+1..0 visent le bloc de dix de
+-- l'écran qui a le focus.
 
 -- Dictation keys from before Alt + Space and Right Alt became the defaults.
 -- Remove these lines to give the keys back to applications.
