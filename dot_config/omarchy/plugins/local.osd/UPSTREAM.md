@@ -9,8 +9,8 @@ your bar entry back to `omarchy.osd` whenever you want to return to the built-in
 
 ## Resynchronisation
 
-Dernière : **2026-08-15**, contre Omarchy `4.0.0.alpha` (`omarchy-dev`
-`4.0.0.r1744.gf002044`).
+Dernière : **2026-11-05**, contre Omarchy `4.5.0`. Précédente : 2026-08-15,
+contre `4.0.0.alpha`.
 
 La méthode : recopier `Osd.qml` et `OsdModel.js` depuis le natif, puis
 réappliquer la seule personnalisation ci-dessous. Ne pas fusionner à la main —
@@ -27,7 +27,25 @@ continue de passer, comme la luminosité, le micro et le touchpad.
 
 `OsdModel.js` est une copie conforme du natif — aucune personnalisation.
 
-### Ce que cette resynchro a rapporté
+### Ce que la resynchro 4.5.0 a rapporté
+
+- Nombres et pourcentages formatés selon la langue du bureau
+  (`Commons.I18n.formatNumber`), passés à `OsdModel.stateForShow`.
+- Le volume n'arrive plus seulement par l'IPC `osd` : depuis la 4.5, les touches
+  volume sont des raccourcis globaux du shell, et le service `media` appelle
+  directement `shell.summon("omarchy.osd", …)`. `resolveEnabledId` redirige cet
+  appel vers ce clone (`clonedFrom`), et le payload garde la forme que le filtre
+  reconnaît (`icon: volume-high|volume-muted`, `value` renseignée).
+- L'OSD natif reste chargé à côté (plugin first-party) : le journal du shell
+  signale que son gestionnaire IPC `osd` « ne sera pas utilisé ». C'est attendu.
+
+### Garde-fou
+
+`tests/omarchy-osd-clone.test.sh` échoue si `OsdModel.js` diverge du natif, si
+`Osd.qml` diffère d'autre chose que du filtre, si le filtre n'ouvre plus
+`show()`, ou si le service `media` change la forme du payload de volume.
+
+### Ce que la resynchro du 2026-08-15 avait rapporté
 
 - Dimensionnement de la carte par colonnes mesurées (`TextMetrics`) au lieu de
   largeurs fixes : le padding reste égal quel que soit le glyphe ou le message.
@@ -45,4 +63,4 @@ diff ~/.config/omarchy/plugins/local.osd/Osd.qml \
      /usr/share/omarchy/shell/plugins/osd/Osd.qml
 ```
 
-Elle doit valoir 11 lignes — la personnalisation et rien d'autre.
+Elle doit valoir 13 lignes — la personnalisation et rien d'autre.
