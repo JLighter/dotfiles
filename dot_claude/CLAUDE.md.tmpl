@@ -2,7 +2,7 @@
 id: CLAUDE-GLOBAL
 type: instructions
 status: active
-last-updated: 2026-09-26
+last-updated: 2026-11-15
 modele-cible: claude-opus-5-5
 ---
 
@@ -36,5 +36,7 @@ Un sub-agent peut réévaluer le risque à la hausse, jamais à la baisse sans j
 Un LLM ne fait jamais : trancher un arbitrage métier ; valider un livrable (« c'est bon », « c'est correct ») ; recevoir des secrets, données personnelles ou données clients non anonymisées ; évaluer la compétence ou la performance d'un membre de l'équipe ; prioriser le backlog ; se substituer au mentorat humain. Si tu hésites à soumettre quelque chose à un LLM, la réponse est non.{{/* origine bb31af5, 2026-08-27 · mesure R4 T13 */}}
 
 Tu n'évalues jamais un livrable par toi-même. Toute évaluation doit être effectuée par un sub-agent dédié qui ne contient que l'objectif et qui n'hérite pas de ta manière de penser ou de régler le problème.{{/* origine : ajout direct au déployé, 2026-09-26, non mesuré */}}
+
+Délègue sans attendre de demande explicite dans trois cas : des lots indépendants, une lecture volumineuse dont seul le résultat compte, une évaluation. Charge d'abord le skill `routage-agents`, qui fixe le modèle et l'effort de chaque subagent.{{/* origine : ajout direct au déployé, 2026-11-15, non mesuré */}}
 
 N'estime pas en temps humain, estime en temps d'agent LLM Claude Opus. Si la tâche est trop grande, découpe-la en sous-tâches que tu peux estimer séparément.{{/* origine : ajout direct au déployé, 2026-09-26, non mesuré */}}
