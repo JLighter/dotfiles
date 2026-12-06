@@ -9,8 +9,8 @@ your bar entry back to `omarchy.osd` whenever you want to return to the built-in
 
 ## Resynchronisation
 
-Dernière : **2026-11-05**, contre Omarchy `4.5.0`. Précédente : 2026-08-15,
-contre `4.0.0.alpha`.
+Dernière : **2026-12-06**, contre Omarchy `4.6.0`. Précédentes : 2026-11-05,
+contre `4.5.0` ; 2026-08-15, contre `4.0.0.alpha`.
 
 La méthode : recopier `Osd.qml` et `OsdModel.js` depuis le natif, puis
 réappliquer la seule personnalisation ci-dessous. Ne pas fusionner à la main —
@@ -26,6 +26,13 @@ pourcentage) ; le changement de périphérique de sortie n'envoie qu'un message 
 continue de passer, comme la luminosité, le micro et le touchpad.
 
 `OsdModel.js` est une copie conforme du natif — aucune personnalisation.
+
+### Ce que la resynchro 4.6.0 a rapporté
+
+- Une seule ligne amont : `import Quickshell.Io` retiré d'`Osd.qml`, qui ne
+  s'en servait plus. Le filtre n'en dépend pas. `OsdModel.js` est inchangé.
+- Aide mécanique : `git merge-file --diff3` entre le clone, `Osd.qml` du tag
+  `v4.5.0` et le natif installé — aucun conflit.
 
 ### Ce que la resynchro 4.5.0 a rapporté
 
