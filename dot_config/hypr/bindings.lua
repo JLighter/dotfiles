@@ -57,7 +57,8 @@ o.bind("SUPER + bracketleft", "Toggle window split", hl.dsp.layout("togglesplit"
 o.bind("SUPER + bracketright", "Toggle workspace layout", "omarchy-hyprland-workspace-layout-toggle")
 
 -- L'antisèche des raccourcis mérite de survivre à son éviction par SUPER+K.
-o.bind("SUPER + SHIFT + K", "Show key bindings", "omarchy-menu-keybindings")
+-- Ouverte dans local.menu : `omarchy-menu-keybindings` vise le menu natif en dur.
+o.bind("SUPER + SHIFT + K", "Show key bindings", [[omarchy-shell shell toggle local.menu '{"mode":"keybindings"}']])
 
 -- ══════════════════════════════════════════════════════════════════════════════
 -- Menu — bascule sur le clone local
@@ -71,8 +72,8 @@ o.bind("SUPER + SHIFT + K", "Show key bindings", "omarchy-menu-keybindings")
 -- toujours l'original. On rebinde donc les raccourcis un a un sur le plugin
 -- local, ce qui laisse deux chemins vivants :
 --   - `omarchy menu ...` tape a la main ouvre encore le menu natif ;
---   - les prompts `omarchy-menu-select` / `omarchy-menu-input` (SUPER+SHIFT+K,
---     suppression de theme, timezone…) aussi, leur cible etant en dur.
+--   - les prompts `omarchy-menu-select` / `omarchy-menu-input` (suppression de
+--     theme, timezone…) aussi, leur cible etant en dur.
 -- Ces deux-la se rattrapent par le theme, pas par le binding.
 
 local function local_menu(route)
@@ -112,6 +113,14 @@ end
 -- verrouille — c'est precisement la ou on en a besoin.
 hl.unbind("XF86PowerOff")
 o.bind("XF86PowerOff", "Power menu", local_menu("system"), { locked = true })
+
+-- Omarchy 4.6 tire le menu par un geste, trois doigts vers le bas
+-- (default/hypr/gestures.lua), qui vise le menu natif. Hyprland refuse un second
+-- geste sur les memes doigts et la meme direction : on le retire d'abord.
+if _G.omarchy_default_gestures ~= false then
+  hl.gesture({ fingers = 3, direction = "down", action = "unset" })
+end
+hl.gesture({ fingers = 3, direction = "down", action = function() hl.exec_cmd(local_menu("root")) end })
 
 -- Seul raccourci menu a ne pas etre un simple toggle : il coupe d'abord un
 -- enregistrement en cours, et n'ouvre le menu que s'il n'y en avait pas.
