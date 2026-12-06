@@ -93,7 +93,7 @@ test("AC-WS-03 : une valeur absente ne leve pas et ne donne pas un libelle vide"
 // Depuis la 4.5, Omarchy decoupe lui-meme les workspaces par ecran
 // (default/hypr/monitor-workspaces.lua) : un bloc de dix identifiants par ecran
 // physique, 1..10, 11..20, etc. L'attribution vit dans
-// ~/.local/state/omarchy/monitor-workspaces, une ligne
+// ~/.local/state/omarchy/monitors/workspaces, une ligne
 // `bloc<TAB>connecteur<TAB>identite` par ecran. La barre reproduit la regle du
 // widget natif (shell/plugins/bar/widgets/Workspaces.qml) : les cinq premiers
 // slots du bloc toujours, les autres s'ils existent, puis les invites.

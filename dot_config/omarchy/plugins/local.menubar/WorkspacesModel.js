@@ -47,7 +47,8 @@ function kanjiNumeral(value) {
 // dernier client d'un workspace. Le natif en montre cinq, on s'y aligne.
 var PINNED_SLOTS = 5
 
-// ~/.local/state/omarchy/monitor-workspaces : `bloc<TAB>connecteur<TAB>identite`.
+// ~/.local/state/omarchy/monitors/workspaces (monitor-workspaces jusqu'a la 4.5) :
+// `bloc<TAB>connecteur<TAB>identite`.
 // Une ligne illisible ou sans connecteur (ecran debranche) ne dit rien de
 // l'ecran qui porte cette barre : on l'ignore plutot que de lever.
 function parseBlocks(text) {

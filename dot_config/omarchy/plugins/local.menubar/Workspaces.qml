@@ -14,7 +14,8 @@ import "WorkspacesModel.js" as Model
 // (default/hypr/monitor-workspaces.lua) : chaque ecran physique possede un bloc
 // de dix identifiants, 1..10 pour le premier, 11..20 pour le suivant, et
 // SUPER+1..0 visent le bloc de l'ecran qui a le focus. L'attribution vit dans
-// ~/.local/state/omarchy/monitor-workspaces. Cette barre la relit et ne montre
+// ~/.local/state/omarchy/monitors/workspaces (monitor-workspaces jusqu'a la
+// 4.5). Cette barre la relit et ne montre
 // que le bloc de son ecran, reetiquete 一..十 pour correspondre aux touches.
 // La regle des pastilles est celle du widget natif, voir WorkspacesModel.js.
 BarWidget {
@@ -28,7 +29,7 @@ BarWidget {
   property var blocks: ({})
 
   FileView {
-    path: (Quickshell.env("XDG_STATE_HOME") || Quickshell.env("HOME") + "/.local/state") + "/omarchy/monitor-workspaces"
+    path: (Quickshell.env("XDG_STATE_HOME") || Quickshell.env("HOME") + "/.local/state") + "/omarchy/monitors/workspaces"
     watchChanges: true
     printErrors: false
     onFileChanged: reload()
