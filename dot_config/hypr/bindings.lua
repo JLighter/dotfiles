@@ -134,10 +134,7 @@ o.bind(
 -- Les workspaces indépendants par écran sont natifs depuis Omarchy 4.5
 -- (default/hypr/monitor-workspaces.lua) : SUPER+1..0 visent le bloc de dix de
 -- l'écran qui a le focus.
-
--- Dictation keys from before Alt + Space and Right Alt became the defaults.
--- Remove these lines to give the keys back to applications.
-if o.dictation_installed and o.dictation_installed() then
-  o.bind("SUPER + CTRL + X", "Toggle dictation", "omarchy-dictation toggle")
-  o.bind_hold("F9", "Start dictation (push-to-talk)", "omarchy-dictation start", "Stop dictation (push-to-talk)", "omarchy-dictation stop")
-end
+--
+-- Pas de raccourcis de dictée : SUPER+CTRL+X reste au panneau Agents d'Omarchy
+-- 4.6, et F9 aux applications. (La migration 4.6 les avait réattribués à la
+-- dictée.)
