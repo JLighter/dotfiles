@@ -9,8 +9,8 @@ menu natif — à condition de repointer les raccourcis (voir plus bas).
 
 ## Resynchronisation
 
-Dernière : **2026-11-05**, contre Omarchy `4.5.0`. Précédente : 2026-08-15,
-contre `omarchy-dev` `4.0.0.r1744.gf002044`.
+Dernière : **2026-12-06**, contre Omarchy `4.6.0`. Précédentes : 2026-11-05,
+contre `4.5.0` ; 2026-08-15, contre `omarchy-dev` `4.0.0.r1744.gf002044`.
 
 La méthode : recopier `Menu.qml` et `MenuModel.js` depuis le natif, puis
 réappliquer les points d'habillage listés ci-dessous. Aide mécanique utilisée
@@ -58,13 +58,14 @@ et seule la présentation manquait.
 
 | Point | Avant | Ici |
 |---|---|---|
-| Largeur de carte | `Style.space(300)`, 520 pour trois routes | `Style.space(560)` pour toutes |
-| En-tête | `FilterInput` (TextInput) + invite « Titre… » | loupe + fil d'Ariane en pastille + `FilterInput` + invite « Search… » + caret |
+| Largeur de carte | `Style.space(300)`, 520 pour les routes de `wideMenus` | `Style.space(560)` pour toutes, `wideMenus` absent |
+| En-tête | bouton retour `←` + `FilterInput` (TextInput) + invite « Titre… » | loupe + fil d'Ariane en pastille + `FilterInput` + invite « Search… » + caret ; pas de bouton retour |
 | Caret | masqué par `FilterInput` (délégué vide) | dessiné à la main, calé sur `filterInput.contentWidth` |
 | Titre du menu courant | placeholder de l'en-tête | pastille `crumb`, à gauche de la saisie |
 | Échelle de la saisie | `heading` (`title` avant la 4.5) | `heading` |
 | Chemin d'un résultat | sous-titre, ligne doublée à 48 | colonne de droite, ligne simple |
-| Sous-titre sous le libellé | recherche **et** dmenu | dmenu seul |
+| Sous-titre sous le libellé | recherche, dmenu et snapshots (`showsDetail`) | dmenu et snapshots seuls |
+| Corbeille d'une app survolée | `selectedText` à 55 % | `mutedColor` ; le chemin se range à sa gauche |
 | Frontière de recherche | filet anonyme (`section === "drilldown"`) | bandeau nommé, via `sectionFor()` |
 | Pied de carte | absent | rappels clavier + compteur de résultats |
 | Fond de carte | `background` opaque | `cardOpacity` = 0.92 |
@@ -103,14 +104,26 @@ Apps reste alors vide. Le menu natif n'est pas touché : il reçoit le vrai
 | Point | Natif | Ici |
 |---|---|---|
 | `appLibrary` | `root.shell.appLibrary` | celui de l'hôte, sinon la copie locale chargée par `localAppLibrary` |
-| `AppLibrary.qml`, `AppSearch.js` | `shell/services/` de l'hôte | copies conformes de la 4.0.5, sans retouche |
+| `AppLibrary.qml`, `AppSearch.js` | `shell/services/` de l'hôte | copies conformes de l'Omarchy installé (4.6.0), sans retouche |
+| `shell` de la copie | le vrai shell | `appLibraryShell`, un adaptateur vers l'IPC `osd` |
+
+Depuis la 4.6, `AppLibrary` affiche l'OSD de lancement par
+`shell.summon`/`shell.hide("omarchy.osd")` et ne lance plus `omarchy-shell`.
+Le `root.shell` d'un plugin tiers ne convient pas : c'est un proxy qui refuse
+l'OSD à `local.menu` (ni propriétaire de la cible, ni barre, ni clone autorisé
+par `pluginCloneMaySummon` dans `shell.qml`). La copie reçoit donc
+`appLibraryShell`, un adaptateur qui reprend le chemin de la 4.5
+(`omarchy-shell osd show|close`) et prête `root.shell.bar` pour fermer l'OSD
+quand un panneau s'ouvre.
 
 Le `Loader` s'active dès que l'hôte ne fournit rien. Il ne doit pas attendre
 l'injection de `shell` : constaté sous 4.0.5, `shell` vaut encore `null` quand
 le menu s'ouvre, et la liste resterait vide. Une fois le correctif amont
 installé (PR omacom/omarchy#15692), la copie n'est plus chargée dès que `shell`
-porte la bibliothèque de l'hôte. **Toujours nécessaire en 4.5.0** : `shell.qml`
-teste encore `Array.isArray(manifest.kinds)`.
+porte la bibliothèque de l'hôte. **Présumée nécessaire en 4.6.0** : `shell.qml`
+teste encore `Array.isArray(manifest.kinds)`. Ce constat vient d'un grep, pas
+d'une observation à l'exécution : le test ne verrait pas un correctif amont
+passé par un autre chemin.
 
 `tests/omarchy-menu-applibrary.test.sh` surveille la couche : il échoue si une
 mise à jour d'Omarchy change `AppLibrary.qml` ou `AppSearch.js` (les recopier),
@@ -119,8 +132,8 @@ et passe par `Util.manifestHasKind`) — c'est le signal de retrait.
 
 Pour retirer la couche, dans `Menu.qml` :
 
-1. supprimer le `Loader { id: localAppLibrary … }` et la propriété
-   `hostAppLibrary` ;
+1. supprimer le `Loader { id: localAppLibrary … }`, l'adaptateur
+   `appLibraryShell` et la propriété `hostAppLibrary` ;
 2. rétablir `readonly property var appLibrary: root.shell ? root.shell.appLibrary : null` ;
 3. supprimer `AppLibrary.qml`, `AppSearch.js` et
    `tests/omarchy-menu-applibrary.test.sh`.
@@ -140,6 +153,40 @@ omarchy-shell shell call local.menu loadProvidersForSearch x
 omarchy-shell shell call local.menu item apps.google-chrome                 # [object Object]
 omarchy-shell shell call local.menu item apps.nautilus-autorun-software     # ok (NoDisplay)
 ```
+
+### Ce que la resynchro 4.6.0 a rapporté
+
+Fusion à trois voies contre `Menu.qml` du tag `v4.5.0` : 10 conflits, réglés
+couche par couche. `MenuModel.js`, `AppLibrary.qml` recopiés du natif.
+
+**Après une resynchro, redémarrer le shell** (`omarchy-restart-shell`) :
+`omarchy-shell shell reloadPlugins` ne relit pas le QML d'un plugin déjà chargé,
+et toute vérification faite sans redémarrer porte sur l'ancien code.
+
+- Mode `keybindings` (antisèche des raccourcis, `openKeybindings`) : repris tel
+  quel. `SUPER+SHIFT+K` l'ouvre dans `local.menu` (voir *Attention*).
+
+- Variantes Alt (`alt:` dans le menu, `altVariant`) : Alt enfoncé change par
+  exemple Reboot en « Reboot to BIOS ». Repris sur le glyphe (accent sous
+  curseur, couche 1) et le libellé (encre courante).
+- Lignes de snapshot (System › Snapshots) : leur description reste sous le
+  libellé, hors recherche comprise, et la colonne de chemin s'efface pour elles.
+- Désinstallation d'une app depuis la recherche : corbeille au survol
+  (`uninstallButton`).
+- Clic droit et bouton « précédent » de la souris sur la carte : retour au menu
+  parent.
+- **Non repris** : le bouton retour `←` de l'en-tête. La pastille de fil
+  d'Ariane tient cette place ; Retour arrière ou flèche gauche (champ vide),
+  clic droit et bouton « précédent » remontent d'un niveau.
+- `AppLibrary` 4.6 : icônes rafraîchies au changement de thème, version du
+  paquet, lancement en argv, `desktop-entries.sh` au lieu de `hidden-entries.sh`.
+- Dérive après resynchro : 555 lignes (518 avant) — les trois couches, plus
+  l'adaptation des éléments neufs (snapshots, corbeille, en-tête sans retour)
+  et l'adaptateur `appLibraryShell` de la couche 3.
+- Effet de bord connu : `omarchy.menu` et `local.menu` sont tous deux
+  `keepLoaded`, et chacun lit les raccourcis (`omarchy-menu-keybindings
+  --records`) au démarrage, à chaque rechargement de Hyprland et à chaque
+  changement de disposition clavier.
 
 ### Ce que la resynchro 4.5.0 a rapporté
 
@@ -172,8 +219,10 @@ omarchy-shell shell call local.menu item apps.nautilus-autorun-software     # ok
 ### Attention
 
 `omarchy.menu` reste le plugin que vise le binaire `omarchy-menu`. Les raccourcis
-Hyprland pointent sur `local.menu` (voir `~/.config/hypr/bindings.lua`) ; un
-`omarchy menu` tapé à la main ouvre encore le menu natif. Exception voulue :
+Hyprland pointent sur `local.menu` (voir `~/.config/hypr/bindings.lua`), comme
+le geste trois doigts vers le bas qu'ajoute la 4.6 et l'antisèche
+`SUPER+SHIFT+K` (le binaire `omarchy-menu-keybindings` vise le natif en dur).
+Un `omarchy menu` tapé à la main ouvre encore le menu natif. Exception voulue :
 SUPER+ALT+SPACE ouvre la grille d'apps native du dock, habillée par les jetons
 [menu] du thème.
 
@@ -184,7 +233,7 @@ diff ~/.config/omarchy/plugins/local.menu/Menu.qml \
      /usr/share/omarchy/shell/plugins/menu/Menu.qml
 ```
 
-Elle doit valoir ~510 lignes (518 après la resynchro 4.5.0) — les trois
+Elle doit valoir ~555 lignes (555 après la resynchro 4.6.0, 518 après la 4.5.0) — les trois
 couches, rien d'autre (~121 pour la seule couche 1, avant la forme Raycast). Si le chiffre
 explose, c'est que l'amont a bougé : resynchroniser plutôt que patcher.
 

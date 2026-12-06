@@ -44,6 +44,35 @@ else
     "  attendu : active: !root.hostAppLibrary"
 fi
 
+# Depuis la 4.6, AppLibrary affiche l'OSD de lancement par sa propriété shell
+# (summon/hide de omarchy.osd, plus bar.activePopout). Le proxy shell d'un
+# plugin tiers refuse summon/hide de omarchy.osd à local.menu (ni propriétaire,
+# ni barre, ni clone autorisé : shell.qml, pluginCloneMaySummon) : passer
+# root.shell à la copie lancerait les apps sans retour visuel. La copie reçoit
+# donc un adaptateur qui passe par l'IPC osd, le chemin de la 4.5.
+if grep -qP '^\s*sourceComponent: AppLibrary \{ shell: root\.shell \}' "$MENU/Menu.qml"; then
+  ko "Menu.qml : la copie ne reçoit pas le proxy shell, qui refuse l'OSD" \
+    "  le proxy refuse summon(\"omarchy.osd\") à local.menu : passer l'adaptateur"
+else
+  ok "Menu.qml : la copie ne reçoit pas le proxy shell, qui refuse l'OSD"
+fi
+if grep -qP '^\s*sourceComponent: AppLibrary \{ shell: root\.appLibraryShell \}' "$MENU/Menu.qml" \
+  && grep -qF '["omarchy-shell", "osd", "show", payloadJson]' "$MENU/Menu.qml" \
+  && grep -qF '["omarchy-shell", "osd", "close"]' "$MENU/Menu.qml"; then
+  ok "Menu.qml : l'adaptateur de la copie passe par l'IPC osd"
+else
+  ko "Menu.qml : l'adaptateur de la copie passe par l'IPC osd" \
+    "  attendu : sourceComponent: AppLibrary { shell: root.appLibraryShell }, show/close par omarchy-shell osd"
+fi
+# L'hôte doit toujours refuser : s'il autorise un jour omarchy.menu à invoquer
+# l'OSD, l'adaptateur n'a plus lieu d'être.
+if [[ -f $HOST/shell.qml ]] && sed -n '/function pluginCloneMaySummon/,/^  }/p' "$HOST/shell.qml" | grep -qF '"omarchy.menu"'; then
+  ko "hôte : omarchy.menu n'a toujours pas le droit d'invoquer l'OSD" \
+    "  l'hôte l'autorise désormais : envisager de rendre root.shell à la copie"
+else
+  ok "hôte : omarchy.menu n'a toujours pas le droit d'invoquer l'OSD"
+fi
+
 # --- Conformité à l'Omarchy installé -------------------------------------------
 
 if [[ ! -f $HOST/shell.qml ]]; then
