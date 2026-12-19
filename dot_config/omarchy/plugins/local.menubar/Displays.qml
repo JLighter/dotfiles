@@ -441,7 +441,7 @@ BarWidget {
     cursor = 0
     cursorActive = false
     scaleCursor = currentScaleIndex()
-    displayColumn = 0
+    displayColumn = columnPower
     rateCursor = 0
   }
 
@@ -455,11 +455,14 @@ BarWidget {
   property int scaleCursor: 0
   property int rateCursor: 0
   property bool cursorActive: false
-  // Colonne active a l'interieur d'une ligne d'ecran : 0 = allumage, 1 = ecran
-  // principal. Meme mecanique que `scaleCursor` sur la ligne d'echelle, les
-  // fleches horizontales font la navette entre les deux.
+  // Colonne active a l'interieur d'une ligne d'ecran : allumage ou ecran
+  // principal, dans l'ordre ou elles se lisent de gauche a droite. Meme
+  // mecanique que `scaleCursor` sur la ligne d'echelle, les fleches
+  // horizontales font la navette entre les colonnes.
+  readonly property int columnPower: 0
+  readonly property int columnPrimary: 1
   readonly property int displayColumnCount: 2
-  property int displayColumn: 0
+  property int displayColumn: columnPower
 
   readonly property var rows: {
     var list = []
@@ -563,7 +566,7 @@ BarWidget {
       var display = displays[row.index]
       if (!display) return
 
-      if (displayColumn === 1) {
+      if (displayColumn === columnPrimary) {
         if (display.enabled) setPrimary(display.name)
       } else {
         toggleDisplay(display.name, display.enabled)
@@ -1111,7 +1114,7 @@ BarWidget {
 
     height: Style.space(30)
     current: displayRow.isFocused
-    hasCursor: root.cursorActive && root.cursor === displayRow.rowCursor && root.displayColumn === 0
+    hasCursor: root.cursorActive && root.cursor === displayRow.rowCursor && root.displayColumn === root.columnPower
     foreground: root.foregroundColor
     accent: root.accentColor
 
@@ -1126,7 +1129,7 @@ BarWidget {
       opacity: displayRow.canToggle ? 1 : 0.45
 
       HoverHandler {
-        onHoveredChanged: if (hovered) root.pointCursorAt("display", displayRow.rowIndex, 0)
+        onHoveredChanged: if (hovered) root.pointCursorAt("display", displayRow.rowIndex, root.columnPower)
       }
 
       MouseArea {
@@ -1187,7 +1190,7 @@ BarWidget {
       width: Style.space(26)
       height: Style.space(24)
       current: displayRow.isPrimary
-      hasCursor: root.cursorActive && root.cursor === displayRow.rowCursor && root.displayColumn === 1
+      hasCursor: root.cursorActive && root.cursor === displayRow.rowCursor && root.displayColumn === root.columnPrimary
       foreground: root.foregroundColor
       accent: root.accentColor
       opacity: displayRow.canPromote || displayRow.isPrimary ? 1 : 0.45
@@ -1195,7 +1198,7 @@ BarWidget {
       HoverHandler {
         id: primaryHover
 
-        onHoveredChanged: if (hovered) root.pointCursorAt("display", displayRow.rowIndex, 1)
+        onHoveredChanged: if (hovered) root.pointCursorAt("display", displayRow.rowIndex, root.columnPrimary)
       }
 
       MouseArea {
