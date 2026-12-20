@@ -5,6 +5,7 @@ import Quickshell.Io
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
+import "DisplayCastModel.js" as CastModel
 
 // Widget d'ecrans autonome : glyphe dans la barre, panneau complet au clic.
 // Reimplementation de `omarchy.monitor` — memes sections et memes gestes, sans
@@ -12,7 +13,8 @@ import qs.Ui
 //
 // Bouton : clic ouvre le panneau, molette ajuste la luminosite de 5 %.
 // Panneau : luminosite du retroeclairage, facteur d'echelle de l'ecran focus,
-// liste des ecrans avec activation.
+// liste des ecrans avec activation et, si tv-cast est configure, diffusion de
+// l'ecran vers la tele.
 BarWidget {
   id: root
   moduleName: "local.menubar.displays"
@@ -270,6 +272,20 @@ BarWidget {
     // hyprctl et jq toutes les cinq secondes, sur chaque ecran, pour un bouton
     // de barre qui ne les montre pas.
     if (opened && !ratesProc.running) ratesProc.running = true
+    // Meme raison pour la diffusion : son bouton ne se voit que panneau ouvert.
+    if (opened) readCastState()
+  }
+
+  // Releve periodique. `tv-cast state` se relit a chaque fois, panneau ouvert
+  // ou non : lui seul dit qu'une diffusion tourne, y compris lancee depuis un
+  // terminal.
+  // AC-TV-14 : pendant une diffusion on ne relit pas les ecrans, parce que
+  // `omarchy-monitor-state` lit leur luminosite en DDC et que chaque lecture
+  // fige la capture. L'ouverture du panneau et les gestes de l'utilisateur
+  // passent par refresh() et relisent toujours.
+  function tick() {
+    readCastState()
+    if (CastModel.pollsDisplays(castMonitor)) refresh()
   }
 
   // Cadence resserree quand le panneau est ouvert. Ferme, la barre n'a besoin
@@ -279,7 +295,7 @@ BarWidget {
     running: true
     repeat: true
     triggeredOnStart: true
-    onTriggered: root.refresh()
+    onTriggered: root.tick()
   }
 
   // --- Actions ---------------------------------------------------------------
@@ -378,6 +394,133 @@ BarWidget {
     onRunningChanged: if (!running) root.refresh()
   }
 
+  // --- Diffusion vers la tele ------------------------------------------------
+  // `tv-cast`, pose dans ~/.local/bin par les dotfiles, envoie un ecran et le
+  // son du poste vers la tele en DLNA. L'adresse de la tele vit dans un fichier
+  // propre a la machine, jamais versionne : sans lui `tv-cast state` repond
+  // "non configure" et la colonne n'existe pas. `state` ne parle pas a la tele,
+  // il se relit donc a la cadence du panneau sans cout reseau. C'est aussi par
+  // `state` que le panneau apprend une diffusion lancee depuis un terminal.
+
+  readonly property string castBinary: Quickshell.env("HOME") + "/.local/bin/tv-cast"
+  property bool castAvailable: false
+  // Ecran en cours de diffusion, vide s'il n'y en a pas.
+  property string castMonitor: ""
+  // La tele lit-elle deja le flux ? Avant, la diffusion demarre : la tele
+  // examine le flux, ou attend qu'on l'autorise a la telecommande.
+  property bool castPlaying: false
+  readonly property bool castStarting: CastModel.castStarting(castMonitor, castPlaying)
+  // Ecran dont la bascule est en vol. La tele met quelques secondes a lancer la
+  // lecture, et bien plus quand elle demande d'abord une autorisation.
+  property string castPending: ""
+  readonly property bool castBusy: castProc.running
+  // La bascule vient de finir alors qu'une lecture de `state` etait deja
+  // partie : cette lecture-la peut dater d'avant, il en faut une autre.
+  property bool castRereadDue: false
+  // La bascule en vol a ete annulee d'ici : son echec n'est pas une panne a
+  // signaler.
+  property bool castCancelled: false
+
+  function applyCastState(raw) {
+    var state = CastModel.parseState(raw)
+    castAvailable = state.available
+    castMonitor = state.monitor
+    castPlaying = state.playing
+  }
+
+  // La bascule en vol ne s'efface qu'une fois l'etat relu : sinon le bouton
+  // montrerait un instant l'etat d'avant le geste.
+  function castStateRead(raw) {
+    if (castRereadDue) {
+      castRereadDue = false
+      Qt.callLater(readCastState)
+      return
+    }
+    applyCastState(raw)
+    if (!castProc.running) castPending = ""
+  }
+
+  function readCastState() {
+    if (!castStateProc.running) castStateProc.running = true
+  }
+
+  function castStatusOf(name, enabled) {
+    return CastModel.castStatus(name, enabled, castMonitor, castPending, castPlaying)
+  }
+
+  function toggleCast(name, enabled) {
+    if (!name || !castAvailable) return
+
+    var gesture = CastModel.castGesture(castStatusOf(name, enabled), castBusy, castStarting)
+    if (gesture === "cancel") {
+      // La bascule en vol est interrompue : `tv-cast start` arrete alors le
+      // processus de diffusion qu'il venait de lancer, ou n'en lance aucun.
+      // `stop` couvre le reste : diffusion lancee d'un terminal, ou deja
+      // detachee de la bascule.
+      castCancelled = castBusy
+      if (castProc.running) castProc.running = false
+      if (!castStopProc.running) castStopProc.running = true
+      return
+    }
+    if (gesture !== "toggle") return
+
+    castCancelled = false
+    castPending = String(name)
+    castProc.command = [castBinary, "toggle", String(name)]
+    castProc.running = true
+  }
+
+  Process {
+    id: castStateProc
+
+    // Binaire absent : le shell echoue sans rien ecrire, et une sortie vide
+    // vaut "pas de bouton".
+    command: ["sh", "-c", "exec \"$1\" state 2>/dev/null", "sh", root.castBinary]
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: root.castStateRead(text)
+    }
+  }
+
+  Process {
+    id: castProc
+
+    property int lastExitCode: 0
+
+    stderr: StdioCollector {
+      id: castErrors
+
+      waitForEnd: true
+    }
+    onExited: function(exitCode) {
+      lastExitCode = exitCode
+      root.castRereadDue = castStateProc.running
+      root.readCastState()
+      if (exitCode !== 0 && !root.castCancelled) castFailureNotice.restart()
+      root.castCancelled = false
+    }
+  }
+
+  // Annulation : `tv-cast stop` est obei meme pendant que la tele attend une
+  // autorisation.
+  Process {
+    id: castStopProc
+
+    command: [root.castBinary, "stop"]
+    onExited: root.readCastState()
+  }
+
+  // tv-cast explique son refus sur stderr (tele eteinte, autorisation jamais
+  // donnee). Le flux peut finir un instant apres le processus : on lui laisse
+  // ce delai avant de lire le message.
+  Timer {
+    id: castFailureNotice
+
+    interval: 200
+    onTriggered: Quickshell.execDetached(["notify-send", "--app-name=tv-cast", "--urgency=critical", "--",
+      "Cast to TV failed", String(castErrors.text || "").trim() || ("tv-cast exited with code " + castProc.lastExitCode)])
+  }
+
   // --- Glyphes ---------------------------------------------------------------
   // Glyphes Nerd Font, memes codepoints que le widget natif. Ils vivent dans la
   // zone privee Unicode : ils s'affichent en carre vide dans un editeur sans la
@@ -388,6 +531,8 @@ BarWidget {
   readonly property string glyphEnabled: "󰄬"
   readonly property string glyphPrimary: "󰓎"
   readonly property string glyphNotPrimary: "󰓒"
+  readonly property string glyphCast: "󰄘"
+  readonly property string glyphCasting: "󰄙"
 
   readonly property string currentGlyph: displays.length > 1 ? glyphDisplays : glyphDisplay
 
@@ -455,14 +600,26 @@ BarWidget {
   property int scaleCursor: 0
   property int rateCursor: 0
   property bool cursorActive: false
-  // Colonne active a l'interieur d'une ligne d'ecran : allumage ou ecran
-  // principal, dans l'ordre ou elles se lisent de gauche a droite. Meme
-  // mecanique que `scaleCursor` sur la ligne d'echelle, les fleches
-  // horizontales font la navette entre les colonnes.
-  readonly property int columnPower: 0
-  readonly property int columnPrimary: 1
-  readonly property int displayColumnCount: 2
-  property int displayColumn: columnPower
+  // Colonne active a l'interieur d'une ligne d'ecran : allumage, diffusion
+  // vers la tele, ecran principal, dans l'ordre ou elles se lisent de gauche a
+  // droite. Meme mecanique que `scaleCursor` sur la ligne d'echelle, les
+  // fleches horizontales font la navette entre les colonnes. La colonne de
+  // diffusion n'existe que si tv-cast est configure (-1 sinon) : c'est le
+  // modele qui numerote, pour que le clavier suive toujours ce que l'oeil voit.
+  readonly property var displayColumns: CastModel.columns(castAvailable)
+  readonly property int columnPower: displayColumns.power
+  readonly property int columnCast: displayColumns.cast
+  readonly property int columnPrimary: displayColumns.primary
+  readonly property int displayColumnCount: displayColumns.count
+  property int displayColumn: 0
+
+  // AC-TV-11 : les colonnes se renumerotent quand celle de diffusion apparait
+  // ou disparait ; le curseur clavier reste sur le bouton qu'il visait.
+  property var shownColumns: CastModel.columns(false)
+  onDisplayColumnsChanged: {
+    displayColumn = CastModel.remapColumn(displayColumn, shownColumns, displayColumns)
+    shownColumns = displayColumns
+  }
 
   readonly property var rows: {
     var list = []
@@ -538,7 +695,7 @@ BarWidget {
 
   // Fleches horizontales : elles agissent a l'interieur de la ligne courante —
   // la luminosite sur son slider, la pastille voisine sur la ligne d'echelle,
-  // l'allumage ou l'etoile sur une ligne d'ecran.
+  // l'allumage, la diffusion ou l'etoile sur une ligne d'ecran.
   function adjustCursorH(delta) {
     var row = rowAt(cursor)
     if (!row) return
@@ -568,6 +725,8 @@ BarWidget {
 
       if (displayColumn === columnPrimary) {
         if (display.enabled) setPrimary(display.name)
+      } else if (displayColumn === columnCast) {
+        toggleCast(display.name, display.enabled === true)
       } else {
         toggleDisplay(display.name, display.enabled)
       }
@@ -1090,9 +1249,10 @@ BarWidget {
     }
   }
 
-  // Ligne d'ecran : glyphe, nom, coche sur ceux qui sont allumes, etoile pour
-  // designer celui qui porte la barre complete. Deux gestes distincts sur une
-  // meme ligne, donc deux zones : le corps allume ou eteint, l'etoile promeut.
+  // Ligne d'ecran : glyphe, nom, coche sur ceux qui sont allumes, bouton de
+  // diffusion vers la tele, etoile pour designer celui qui porte la barre
+  // complete. Trois gestes distincts sur une meme ligne, donc trois zones : le
+  // corps allume ou eteint, le bouton diffuse, l'etoile promeut.
   component DisplayRow: CursorSurface {
     id: displayRow
 
@@ -1109,6 +1269,9 @@ BarWidget {
     // Rien a promouvoir sur un ecran deja principal, ni sur un ecran eteint —
     // la barre complete y serait invisible.
     readonly property bool canPromote: isEnabled && !isPrimary
+    // idle, casting, starting, pending ou unavailable : voir DisplayCastModel.js.
+    readonly property string castStatus: root.castStatusOf(displayName, isEnabled)
+    readonly property bool canCast: CastModel.canCast(castStatus, root.castBusy, root.castStarting)
 
     readonly property int rowCursor: root.rowIndexOf("display", rowIndex)
 
@@ -1118,12 +1281,12 @@ BarWidget {
     foreground: root.foregroundColor
     accent: root.accentColor
 
-    // Zone d'allumage : tout sauf l'etoile.
+    // Zone d'allumage : tout sauf le bouton de diffusion et l'etoile.
     Item {
       id: toggleZone
 
       anchors.left: parent.left
-      anchors.right: primaryZone.left
+      anchors.right: castZone.left
       anchors.top: parent.top
       anchors.bottom: parent.bottom
       opacity: displayRow.canToggle ? 1 : 0.45
@@ -1178,6 +1341,48 @@ BarWidget {
       }
     }
 
+    // Zone de diffusion vers la tele, entre le corps et l'etoile. Elle n'a de
+    // largeur que sur une machine ou tv-cast est configure : ailleurs la ligne
+    // garde exactement son dessin d'origine. La pastille reste allumee sur
+    // l'ecran diffuse, comme celle de l'etoile sur l'ecran principal.
+    CursorSurface {
+      id: castZone
+
+      anchors.right: primaryZone.left
+      anchors.rightMargin: root.castAvailable ? Style.space(2) : 0
+      anchors.verticalCenter: parent.verticalCenter
+      visible: root.castAvailable
+      width: root.castAvailable ? Style.space(26) : 0
+      height: Style.space(24)
+      current: displayRow.castStatus === "casting"
+      hasCursor: root.cursorActive && root.cursor === displayRow.rowCursor && root.displayColumn === root.columnCast
+      foreground: root.foregroundColor
+      accent: root.accentColor
+      opacity: displayRow.canCast ? 1 : 0.45
+
+      HoverHandler {
+        id: castHover
+
+        onHoveredChanged: if (hovered) root.pointCursorAt("display", displayRow.rowIndex, root.columnCast)
+      }
+
+      MouseArea {
+        anchors.fill: parent
+        cursorShape: displayRow.canCast ? Qt.PointingHandCursor : Qt.ArrowCursor
+        onClicked: root.toggleCast(displayRow.displayName, displayRow.isEnabled)
+      }
+
+      Text {
+        anchors.centerIn: parent
+        text: displayRow.castStatus === "idle" || displayRow.castStatus === "unavailable"
+          ? root.glyphCast
+          : root.glyphCasting
+        color: displayRow.castStatus === "casting" ? root.accentColor : root.foregroundColor
+        font.family: root.fontFamily
+        font.pixelSize: Style.font.icon
+      }
+    }
+
     // Zone d'ecran principal. Sa propre `CursorSurface` : l'etoile se surligne
     // seule quand le curseur est sur cette colonne, et garde une pastille
     // permanente sur l'ecran qui tient le role.
@@ -1216,12 +1421,14 @@ BarWidget {
       }
     }
 
-    // Bulle d'aide de l'etoile : le geste change ce que montrent les AUTRES
-    // ecrans, ce qu'aucun etat visible sur cette ligne ne dit. Elle se pose dans
-    // la ligne, a gauche de l'etoile — le ScrollView clippe son contenu, une
-    // bulle debordant de la liste serait rognee.
+    // Bulle d'aide de l'etoile et du bouton de diffusion : deux glyphes dont le
+    // geste ne se devine pas (l'etoile change ce que montrent les AUTRES ecrans,
+    // le bouton agit sur la tele). Elle se pose dans la ligne, a gauche des deux
+    // zones — le ScrollView clippe son contenu, une bulle debordant de la liste
+    // serait rognee. Sans bouton de diffusion, `castZone` est sans largeur et la
+    // bulle retrouve sa place d'origine contre l'etoile.
     BorderSurface {
-      anchors.right: primaryZone.left
+      anchors.right: castZone.left
       anchors.rightMargin: Style.space(4)
       anchors.verticalCenter: parent.verticalCenter
       implicitWidth: primaryHintLabel.implicitWidth + Style.space(16)
@@ -1229,7 +1436,7 @@ BarWidget {
       radius: Style.cornerRadius
       color: Commons.Color.tooltip.background
       borderSpec: Border.surfaceSpec("tooltip", "border", Commons.Color.tooltip.border, 1)
-      opacity: primaryHover.hovered ? 1 : 0
+      opacity: primaryHover.hovered || castHover.hovered ? 1 : 0
       visible: opacity > 0
 
       Behavior on opacity {
@@ -1241,6 +1448,7 @@ BarWidget {
 
         anchors.centerIn: parent
         text: {
+          if (castHover.hovered) return CastModel.castHint(displayRow.castStatus)
           if (displayRow.isPrimary) return "Carries the full menubar"
           if (!displayRow.isEnabled) return "Turn this screen on first"
           return "Move the full menubar here"
