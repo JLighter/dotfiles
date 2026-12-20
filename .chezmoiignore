@@ -36,6 +36,8 @@ pnpm-lock.yaml
 # Inclut /usr/share/omarchy/default/xcompose, absent hors Omarchy.
 .XCompose
 .local/bin/tapo-ctl
+# Capture par gpu-screen-recorder et ecrans par hyprctl : Hyprland uniquement.
+.local/bin/tv-cast
 {{ end }}
 
 {{ if not (dig "tapo" "username" "" .) }}

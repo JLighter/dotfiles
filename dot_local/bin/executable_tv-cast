@@ -1,0 +1,821 @@
+#!/usr/bin/env python3
+"""tv-cast : diffuse un écran du PC, avec le son, vers une télé en DLNA.
+
+Le PC capture l'écran (gpu-screen-recorder, MPEG-TS H.264 + AAC), sert ce flux en
+HTTP à la télé seule, puis demande au MediaRenderer DLNA de la télé de le lire.
+Compter trois à quatre secondes de décalage, imposées par la télé : bien pour
+montrer un écran ou regarder une vidéo, pas pour travailler à la souris sur la télé.
+
+Usage :
+    tv-cast start [ÉCRAN]   diffuser un écran (défaut : celui qui a le focus)
+    tv-cast stop            arrêter la diffusion
+    tv-cast toggle [ÉCRAN]  démarrer, arrêter, ou changer d'écran diffusé
+    tv-cast status          diffusion en cours ? état de la télé ?
+    tv-cast state           état local en JSON, pour la barre (n'interroge pas la télé)
+
+Configuration, propre à la machine et jamais versionnée (le dépôt est public) :
+    ~/.config/tv-cast/config.json    {"tv_host": "<adresse ou nom de la télé>"}
+La télé vient chercher le flux sur le PC : le pare-feu doit la laisser entrer.
+    sudo ufw allow from <adresse de la télé> to any port 8790 proto tcp comment tv-cast
+À la première diffusion, la télé demande d'autoriser l'appareil : accepter à la
+télécommande.
+
+Critères d'acceptation, prouvés par tests/test_tv_cast.py :
+    AC-TV-01  `start` diffuse l'écran demandé, à défaut celui qui a le focus, avec
+              le son ; un écran inconnu est refusé ; rien n'est écrit sur le disque.
+    AC-TV-02  `stop` arrête la lecture sur la télé, la capture et le serveur, y
+              compris pendant que la télé attend une autorisation ou se dit
+              occupée ; un `start` interrompu ne laisse rien partir vers la
+              télé ; un PID périmé appartenant à un autre programme n'est
+              jamais visé.
+    AC-TV-03  `status` dit si une diffusion tourne et l'état de la télé.
+    AC-TV-04  Seule la télé peut lire le flux, à une adresse imprévisible qui
+              change à chaque diffusion ; tout autre appareil est coupé sans
+              réponse, une connexion muette ne reste pas ouverte, et le nombre
+              de lecteurs simultanés est borné.
+    AC-TV-05  Diffusion déjà en cours, télé injoignable, capture muette ou lecture
+              jamais lancée : erreur claire, et rien ne reste en marche ; ce que
+              la télé lit d'autre n'est ni arrêté ni pris pour notre diffusion.
+    AC-TV-06  Lecture arrêtée sur la télé, télé devenue injoignable, télé passée
+              à un autre contenu ou capture morte : tout s'arrête ; une pause
+              sur la télé ne termine pas d'elle-même la diffusion (le flux est
+              en direct : au-delà de quelques secondes de pause, la télé décroche).
+    AC-TV-07  `toggle` démarre, arrête, ou remplace l'écran diffusé ; il arrête
+              aussi la diffusion d'un écran éteint entre-temps.
+    AC-TV-08  `state` nomme l'écran diffusé et dit si la télé a commencé à le
+              lire, sans interroger la télé.
+    AC-TV-09  L'adresse de la télé vient du fichier de configuration local ;
+              aucune adresse de réseau privé ne figure dans les sources versionnées.
+    AC-TV-13  Une télé qui se dit occupée pendant qu'elle examine le flux est
+              relancée un nombre borné de fois ; au-delà, ou pour tout autre
+              refus, sa raison est rapportée aussitôt.
+    AC-TV-15  La capture se fait à 60 images/s constantes, 25 Mbit/s et une image
+              complète par seconde : mesuré, une vidéo à 30 images/s ou moins
+              n'y perd aucune image.
+(AC-TV-10 à AC-TV-12 et AC-TV-14 : bouton du panneau d'affichage et relevé
+ périodique des écrans suspendu pendant une diffusion, voir
+ dot_config/omarchy/plugins/local.menubar/tests/DisplayCastModel.test.js.)
+"""
+from __future__ import annotations
+
+import argparse
+import enum
+import fcntl
+import hmac
+import json
+import os
+import queue
+import re
+import secrets
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+from dataclasses import dataclass
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Callable, TextIO
+from xml.sax.saxutils import escape
+
+STREAM_NAME = "ecran.ts"
+STREAM_MIME = "video/mpeg"
+DLNA_FEATURES = "DLNA.ORG_OP=00;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000"
+AVTRANSPORT = "urn:schemas-upnp-org:service:AVTransport:1"
+CONTROL_PATH = "/upnp/control/AVTransport1"
+DEFAULT_CONTROL_PORT = 9197
+DEFAULT_STREAM_PORT = 8790
+TS_CHUNK = 188 * 64
+SERVE_MARKER = "_serve"
+PLAYING_MARK = "playing"
+ALREADY_CASTING = 3  # code de sortie du processus de diffusion qui trouve la place prise
+MAX_READERS = 4      # la télé sonde le flux puis le lit : une poignée de connexions suffit
+STOP_GRACE = 20.0    # secondes laissées au processus de diffusion pour s'arrêter proprement
+CONFIG_FILE = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")),
+                           "tv-cast", "config.json")
+
+
+class ProtocolError(Exception):
+    """La télé a répondu autre chose que ce que prévoit DLNA."""
+
+
+class RendererError(OSError):
+    """La télé a refusé une action DLNA, avec la raison qu'elle en donne."""
+
+    def __init__(self, action: str, code: int, description: str):
+        super().__init__(f"{action} refusé par la télé : {description} (UPnP {code})")
+        self.code = code
+
+
+# « Transition not available » et « Transport is locked » : la télé est occupée
+# à examiner le flux qu'on vient de lui annoncer, pas en train de le refuser.
+TRANSIENT_UPNP_ERRORS = frozenset({701, 705})
+
+
+class ConfigError(Exception):
+    """La configuration locale est absente ou invalide."""
+
+
+class StopRequested(Exception):
+    """L'arrêt a été demandé pendant une attente."""
+
+
+class End(enum.Enum):
+    """Raison pour laquelle une diffusion s'est terminée."""
+
+    STOP_REQUESTED = "arrêt demandé"
+    RENDERER_STOPPED = "lecture arrêtée sur la télé"
+    RENDERER_LOST = "télé devenue injoignable"
+    RENDERER_LEFT = "la télé ne lit plus le flux (un autre contenu a pris la place ?)"
+    CAPTURE_ENDED = "la capture d'écran s'est arrêtée"
+    NEVER_PLAYED = "la télé n'a jamais lancé la lecture (demande d'autorisation non acceptée ?)"
+
+
+@dataclass(frozen=True)
+class Monitor:
+    name: str
+    focused: bool
+
+
+@dataclass(frozen=True)
+class LiveCast:
+    """La diffusion en cours, telle que la décrit son fichier PID."""
+
+    pid: int
+    monitor: str
+    playing: bool
+
+
+# --- Fonctions pures -------------------------------------------------------
+
+def choose_monitor(requested: str | None, monitors: list[Monitor]) -> str:
+    """AC-TV-01 : l'écran demandé s'il existe, sinon celui qui a le focus."""
+    names = [monitor.name for monitor in monitors]
+    if not names:
+        raise ValueError("aucun écran détecté")
+    if requested is None:
+        return next((monitor.name for monitor in monitors if monitor.focused), names[0])
+    if requested not in names:
+        raise ValueError(f"écran inconnu : {requested} (disponibles : {', '.join(names)})")
+    return requested
+
+
+def capture_command(monitor: str) -> list[str]:
+    """AC-TV-15. Capture vers la sortie standard : rien n'est écrit sur le disque."""
+    return ["gpu-screen-recorder", "-w", monitor, "-c", "mpegts", "-k", "h264",
+            "-f", "60", "-fm", "cfr", "-bm", "cbr", "-q", "25000", "-keyint", "1",
+            "-a", "default_output", "-ac", "aac"]
+
+
+def soap_body(action: str, arguments: dict[str, str]) -> bytes:
+    fields = "".join(f"<{name}>{escape(value)}</{name}>" for name, value in arguments.items())
+    return ('<?xml version="1.0" encoding="utf-8"?>'
+            '<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" '
+            's:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body>'
+            f'<u:{action} xmlns:u="{AVTRANSPORT}"><InstanceID>0</InstanceID>{fields}</u:{action}>'
+            '</s:Body></s:Envelope>').encode()
+
+
+def didl_metadata(url: str) -> str:
+    return ('<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" '
+            'xmlns:dc="http://purl.org/dc/elements/1.1/" '
+            'xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/">'
+            '<item id="0" parentID="-1" restricted="1"><dc:title>tv-cast</dc:title>'
+            '<upnp:class>object.item.videoItem</upnp:class>'
+            f'<res protocolInfo="http-get:*:{STREAM_MIME}:{DLNA_FEATURES}">{escape(url)}</res>'
+            '</item></DIDL-Lite>')
+
+
+def parse_transport_state(xml: str) -> str:
+    found = re.search(r"<CurrentTransportState>([A-Z_]+)</CurrentTransportState>", xml)
+    if not found:
+        raise ProtocolError("réponse sans CurrentTransportState")
+    return found.group(1)
+
+
+def parse_upnp_error(xml: str) -> tuple[int, str] | None:
+    """AC-TV-13 : (code, raison) d'une réponse d'erreur UPnP, ou None."""
+    code = re.search(r"<errorCode>(\d+)</errorCode>", xml)
+    if not code:
+        return None
+    description = re.search(r"<errorDescription>([^<]*)</errorDescription>", xml)
+    return int(code.group(1)), description.group(1).strip() if description else ""
+
+
+def describe_status(pid: int | None, state: str | None) -> str:
+    """AC-TV-03."""
+    cast = f"Diffusion en cours (processus {pid})." if pid else "Aucune diffusion."
+    television = f"État de la télé : {state}." if state else "Télé injoignable."
+    return f"{cast} {television}"
+
+
+def state_json(configured: bool, monitor: str | None, playing: bool) -> str:
+    """AC-TV-08 : ce que la barre lit pour dessiner son bouton."""
+    return json.dumps({"configured": configured, "monitor": monitor, "playing": playing})
+
+
+def toggle_plan(casting: str | None, requested: str) -> list[str]:
+    """AC-TV-07 : les commandes à enchaîner pour basculer la diffusion de `requested`."""
+    if casting is None:
+        return ["start"]
+    if casting == requested:
+        return ["stop"]
+    return ["stop", "start"]
+
+
+# --- Fichier PID -----------------------------------------------------------
+# Première ligne : le PID du processus de diffusion. Deuxième ligne, ajoutée
+# quand la télé lit notre flux : « playing ». Le processus garde le fichier
+# verrouillé toute sa vie ; le verrou tombe avec lui, même tué sans préavis.
+
+def claim_pidfile(path: str) -> TextIO | None:
+    """AC-TV-05 : prend la place de diffusion, ou rend None si elle est occupée."""
+    descriptor = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(descriptor)
+        return None
+    os.ftruncate(descriptor, 0)
+    claim = os.fdopen(descriptor, "w")
+    claim.write(f"{os.getpid()}\n")
+    claim.flush()
+    return claim
+
+
+def read_live_cast(pidfile: str, marker: str = SERVE_MARKER) -> LiveCast | None:
+    """AC-TV-02 : la diffusion du fichier, seulement si son PID est encore un processus de diffusion."""
+    try:
+        with open(pidfile) as f:
+            lines = f.read().split()
+        pid = int(lines[0])
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            arguments = [argument.decode(errors="replace") for argument in f.read().split(b"\0")]
+    except (OSError, ValueError, IndexError):
+        return None
+    if arguments and arguments[-1] == "":
+        arguments.pop()  # la ligne de commande du noyau finit par un octet nul
+    # Exactement « … _serve ÉCRAN » : un programme qui cite le marqueur ailleurs n'est pas le nôtre.
+    if len(arguments) < 2 or arguments[-2] != marker:
+        return None
+    return LiveCast(pid, arguments[-1], PLAYING_MARK in lines[1:])
+
+
+def read_live_pid(pidfile: str, marker: str = SERVE_MARKER) -> int | None:
+    live = read_live_cast(pidfile, marker)
+    return live.pid if live else None
+
+
+def read_cast_monitor(pidfile: str, marker: str = SERVE_MARKER) -> str | None:
+    live = read_live_cast(pidfile, marker)
+    return live.monitor if live else None
+
+
+# --- Diffusion du flux -----------------------------------------------------
+
+class Hub:
+    """Distribue les blocs de la capture aux lecteurs sans jamais bloquer la capture.
+
+    Un lecteur trop lent cesse de recevoir les blocs suivants, mais reste un
+    lecteur tant que sa connexion n'a pas raccroché : il occupe sa place, et la
+    télé est toujours là.
+    """
+
+    def __init__(self, capacity: int = 1500, max_readers: int = MAX_READERS):
+        self._capacity = capacity  # 1500 blocs : environ six secondes de flux à 25 Mbit/s
+        self._max_readers = max_readers
+        self._readers: list[queue.Queue] = []        # connexions ouvertes
+        self._subscriptions: list[queue.Queue] = []  # celles qui suivent le direct
+        self._lock = threading.Lock()
+        self.first_chunk = threading.Event()
+
+    @property
+    def reader_count(self) -> int:
+        with self._lock:
+            return len(self._readers)
+
+    @property
+    def subscriber_count(self) -> int:
+        with self._lock:
+            return len(self._subscriptions)
+
+    def subscribe(self) -> queue.Queue | None:
+        """Une file pour un nouveau lecteur, ou None si toutes les places sont prises."""
+        subscription: queue.Queue = queue.Queue(maxsize=self._capacity)
+        with self._lock:
+            if len(self._readers) >= self._max_readers:
+                return None
+            self._readers.append(subscription)
+            self._subscriptions.append(subscription)
+        return subscription
+
+    def unsubscribe(self, subscription: queue.Queue) -> None:
+        with self._lock:
+            for group in (self._readers, self._subscriptions):
+                if subscription in group:
+                    group.remove(subscription)
+
+    def publish(self, chunk: bytes) -> None:
+        self.first_chunk.set()
+        with self._lock:
+            for subscription in list(self._subscriptions):
+                try:
+                    subscription.put_nowait(chunk)
+                except queue.Full:  # lecteur trop lent : il ne suit plus le direct
+                    self._subscriptions.remove(subscription)
+
+    def close(self) -> None:
+        with self._lock:
+            subscriptions, self._subscriptions = self._subscriptions, []
+        for subscription in subscriptions:
+            try:
+                subscription.put_nowait(None)
+            except queue.Full:
+                pass
+
+
+def make_stream_server(host: str, port: int, hub: Hub, allowed_client: str, path: str, *,
+                       request_timeout: float = 10.0, stall_timeout: float = 5.0) -> ThreadingHTTPServer:
+    """AC-TV-04 : serveur HTTP du flux, réservé à l'adresse de la télé et au chemin annoncé."""
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+        timeout = request_timeout  # une connexion qui ne demande rien, ou ne lit plus, est fermée
+
+        def log_message(self, *args):
+            pass
+
+        def _found(self) -> bool:
+            return hmac.compare_digest(self.path.encode(), path.encode())
+
+        def _answer(self, status: int) -> None:
+            self.send_response(status)
+            if status == 200:
+                self.send_header("Content-Type", STREAM_MIME)
+                self.send_header("transferMode.dlna.org", "Streaming")
+                self.send_header("contentFeatures.dlna.org", DLNA_FEATURES)
+            else:
+                self.send_header("Content-Length", "0")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.close_connection = True
+
+        def do_HEAD(self):
+            self._answer(200 if self._found() else 404)
+
+        def do_GET(self):
+            if not self._found():
+                return self._answer(404)
+            subscription = hub.subscribe()
+            if subscription is None:
+                return self._answer(503)
+            self._answer(200)
+            try:
+                while True:
+                    chunk = subscription.get(timeout=stall_timeout)
+                    if chunk is None:
+                        break
+                    self.wfile.write(chunk)
+            except (queue.Empty, OSError):
+                pass
+            finally:
+                hub.unsubscribe(subscription)
+
+    class StreamServer(ThreadingHTTPServer):
+        daemon_threads = True
+
+        def verify_request(self, request, client_address):
+            # Tout autre appareil est coupé avant qu'un fil ne lui soit consacré.
+            return client_address[0] == allowed_client
+
+    return StreamServer((host, port), Handler)
+
+
+class Renderer:
+    """Le MediaRenderer DLNA de la télé (service AVTransport)."""
+
+    def __init__(self, host: str, port: int = DEFAULT_CONTROL_PORT, timeout: float = 5.0):
+        self._url = f"http://{host}:{port}{CONTROL_PATH}"
+        self._timeout = timeout
+
+    def _call(self, action: str, arguments: dict[str, str] | None = None) -> str:
+        request = urllib.request.Request(self._url, soap_body(action, arguments or {}), {
+            "Content-Type": 'text/xml; charset="utf-8"',
+            "SOAPACTION": f'"{AVTRANSPORT}#{action}"'})
+        try:
+            with urllib.request.urlopen(request, timeout=self._timeout) as answer:
+                return answer.read().decode(errors="replace")
+        except urllib.error.HTTPError as error:
+            with error:
+                refusal = parse_upnp_error(error.read().decode(errors="replace"))
+            if refusal is None:
+                raise
+            raise RendererError(action, *refusal) from None
+
+    def set_uri(self, url: str) -> None:
+        self._call("SetAVTransportURI", {"CurrentURI": url, "CurrentURIMetaData": didl_metadata(url)})
+
+    def play(self) -> None:
+        self._call("Play", {"Speed": "1"})
+
+    def stop(self) -> None:
+        self._call("Stop")
+
+    def state(self) -> str:
+        return parse_transport_state(self._call("GetTransportInfo"))
+
+
+class Cast:
+    """Une diffusion : capture, serveur de flux et lecture sur la télé, du début à la fin."""
+
+    MAX_LOST_POLLS = 5
+    MAX_IDLE_POLLS = 10  # relevés consécutifs sans que la télé ne tire notre flux
+
+    def __init__(self, renderer: Renderer, capture: list[str], bind_host: str, port: int,
+                 allowed_client: str, *, play_timeout: float = 90.0, poll: float = 1.0,
+                 on_playing: Callable[[], None] | None = None):
+        self._renderer = renderer
+        self._capture_command = capture
+        self._bind_host = bind_host
+        self._port = port
+        self._allowed_client = allowed_client
+        self._play_timeout = play_timeout
+        self._poll = poll
+        self._on_playing = on_playing
+        self.first_data_timeout = 10.0
+        self.lock_attempts = 8
+        self.lock_delay = 0.5
+        self.capture: subprocess.Popen | None = None
+
+    def run(self, stop: threading.Event) -> End:
+        hub = Hub()
+        # AC-TV-04 : un chemin tiré au sort à chaque diffusion.
+        path = f"/{secrets.token_urlsafe(24)}/{STREAM_NAME}"
+        server = make_stream_server(self._bind_host, self._port, hub, self._allowed_client, path)
+        announced = False
+        end = None
+        pump = threading.Thread(target=self._pump, args=(hub,), daemon=True)
+        serving = threading.Thread(target=server.serve_forever, daemon=True)
+        try:
+            serving.start()
+            self.capture = subprocess.Popen(self._capture_command, stdout=subprocess.PIPE,
+                                            stderr=subprocess.DEVNULL)
+            pump.start()
+            self._await_first_data(hub, stop)
+            if not hub.first_chunk.is_set():
+                return End.CAPTURE_ENDED
+            url = f"http://{self._bind_host}:{self._port}{path}"
+            self._insist(lambda: self._renderer.set_uri(url), stop)
+            announced = True
+            self._insist(self._renderer.play, stop)
+            end = self._watch(stop, hub)
+            return end
+        except StopRequested:
+            return End.STOP_REQUESTED
+        finally:
+            # AC-TV-05 : on n'arrête sur la télé que ce qu'on lui a fait accepter,
+            # et pas ce qu'elle lit depuis qu'elle a lâché notre flux.
+            if announced and end is not End.RENDERER_LEFT:
+                try:
+                    self._renderer.stop()
+                except (OSError, ProtocolError):
+                    pass
+            if self.capture is not None:
+                self.capture.terminate()
+                try:
+                    self.capture.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    self.capture.kill()
+                    self.capture.wait()
+                pump.join(timeout=2)
+                self.capture.stdout.close()
+            hub.close()
+            server.shutdown()
+            server.server_close()
+
+    def _await_first_data(self, hub: Hub, stop: threading.Event) -> None:
+        """Attend le premier bloc de la capture, sans s'entêter si elle meurt ou si l'arrêt est demandé."""
+        deadline = time.monotonic() + self.first_data_timeout
+        while not hub.first_chunk.wait(0.05):
+            if stop.is_set():
+                raise StopRequested
+            if self.capture.poll() is not None or time.monotonic() > deadline:
+                return
+
+    def _insist(self, action: Callable[[], None], stop: threading.Event) -> None:
+        """AC-TV-13 : relance l'action tant que la télé se dit occupée, sans insister indéfiniment."""
+        for attempt in range(1, self.lock_attempts + 1):
+            if stop.is_set():
+                raise StopRequested
+            try:
+                return action()
+            except RendererError as error:
+                if error.code not in TRANSIENT_UPNP_ERRORS or attempt == self.lock_attempts:
+                    raise
+            if stop.wait(self.lock_delay):
+                raise StopRequested
+
+    def _pump(self, hub: Hub) -> None:
+        while chunk := self.capture.stdout.read(TS_CHUNK):
+            hub.publish(chunk)
+
+    def _watch(self, stop: threading.Event, hub: Hub) -> End:
+        deadline = time.monotonic() + self._play_timeout
+        played = False
+        lost = 0
+        idle = 0
+        while not stop.wait(self._poll):
+            if self.capture.poll() is not None:
+                return End.CAPTURE_ENDED
+            try:
+                state = self._renderer.state()
+            except (OSError, ProtocolError):
+                lost += 1
+                if lost >= self.MAX_LOST_POLLS:
+                    return End.RENDERER_LOST
+                continue
+            lost = 0
+            reading = hub.reader_count > 0
+            # AC-TV-05 : « PLAYING » ne vaut pour nous que si la télé tire notre flux.
+            if state == "PLAYING" and reading and not played:
+                played = True
+                if self._on_playing:
+                    self._on_playing()
+            if played and state in ("STOPPED", "NO_MEDIA_PRESENT"):
+                return End.RENDERER_STOPPED
+            if played and state == "PLAYING":
+                idle = 0 if reading else idle + 1
+                if idle >= self.MAX_IDLE_POLLS:
+                    return End.RENDERER_LEFT
+            if not played and time.monotonic() > deadline:
+                return End.NEVER_PLAYED
+        return End.STOP_REQUESTED
+
+
+# --- Effets de bord : configuration, écrans, processus ---------------------
+
+@dataclass(frozen=True)
+class Config:
+    tv_host: str
+    control_port: int = DEFAULT_CONTROL_PORT
+    stream_port: int = DEFAULT_STREAM_PORT
+
+
+def load_config(path: str = CONFIG_FILE) -> Config:
+    """AC-TV-09 : l'adresse de la télé n'est jamais devinée ni versionnée."""
+    try:
+        with open(path) as f:
+            data = json.load(f)
+        tv_host = data["tv_host"]
+        if not isinstance(tv_host, str) or not tv_host.strip():
+            raise ValueError("tv_host doit être l'adresse de la télé")
+        return Config(tv_host=tv_host.strip(),
+                      control_port=int(data.get("control_port", DEFAULT_CONTROL_PORT)),
+                      stream_port=int(data.get("stream_port", DEFAULT_STREAM_PORT)))
+    except FileNotFoundError:
+        raise ConfigError(f'configuration absente : créez {path} avec {{"tv_host": "<adresse de la télé>"}}')
+    except (KeyError, TypeError, ValueError) as error:
+        raise ConfigError(f"configuration invalide dans {path} (tv_host attendu) : {error}")
+
+
+def resolve_address(host: str) -> str:
+    """AC-TV-04 : l'adresse IPv4 de la télé, celle que le serveur de flux verra se connecter."""
+    try:
+        return socket.gethostbyname(host)
+    except OSError as error:
+        raise ConfigError(f"tv_host introuvable sur le réseau ({host}) : {error}")
+
+
+def list_monitors() -> list[Monitor]:
+    try:
+        output = subprocess.run(["hyprctl", "-j", "monitors"], capture_output=True, text=True, check=True).stdout
+        return [Monitor(entry["name"], bool(entry["focused"])) for entry in json.loads(output)]
+    except (OSError, subprocess.CalledProcessError, KeyError, TypeError) as error:
+        raise ValueError(f"impossible de lister les écrans avec hyprctl : {error}")
+
+
+def local_address_towards(host: str) -> str:
+    """L'adresse du PC sur le réseau qui mène à la télé (aucun paquet n'est émis)."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        probe.connect((host, 9))
+        return probe.getsockname()[0]
+
+
+def runtime_path(name: str) -> str:
+    directory = os.environ.get("XDG_RUNTIME_DIR")
+    if not directory:  # jamais un répertoire partagé : ces fichiers ne regardent que l'utilisateur
+        directory = os.path.join(os.path.expanduser("~"), ".cache", "tv-cast")
+        os.makedirs(directory, mode=0o700, exist_ok=True)
+    return os.path.join(directory, name)
+
+
+PIDFILE = runtime_path("tv-cast.pid")
+LOGFILE = runtime_path("tv-cast.log")
+
+
+def television(config: Config) -> tuple[str, Renderer]:
+    address = resolve_address(config.tv_host)
+    return address, Renderer(address, config.control_port)
+
+
+def serve(monitor: str) -> int:
+    """Processus de diffusion, lancé détaché par `start`."""
+    claim = claim_pidfile(PIDFILE)
+    if claim is None:
+        return ALREADY_CASTING
+    try:
+        # Le journal n'est ouvert qu'une fois la place prise : un second lancement
+        # ne peut pas effacer celui de la diffusion en cours. Tout ce qui échoue
+        # ensuite s'y lit, et `start` le rapporte.
+        log = os.open(LOGFILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        os.fchmod(log, 0o600)  # un journal laissé par une version antérieure garde sinon ses droits
+        os.dup2(log, 1)
+        os.dup2(log, 2)
+        os.close(log)
+        stop = threading.Event()
+        for number in (signal.SIGTERM, signal.SIGINT):
+            signal.signal(number, lambda *_: stop.set())
+
+        def mark_playing() -> None:
+            claim.write(f"{PLAYING_MARK}\n")
+            claim.flush()
+
+        config = load_config()
+        address, renderer = television(config)
+        cast = Cast(renderer, capture_command(monitor), local_address_towards(address),
+                    config.stream_port, address, on_playing=mark_playing)
+        end = cast.run(stop)
+        print(f"fin : {end.value}", flush=True)
+        return 0 if end in (End.STOP_REQUESTED, End.RENDERER_STOPPED, End.RENDERER_LEFT) else 1
+    except (OSError, ConfigError) as error:
+        print(f"erreur : {error}", flush=True)
+        return 1
+    finally:
+        claim.truncate(0)  # vidé, pas supprimé : le fichier peut déjà être convoité par un autre lancement
+        claim.close()
+
+
+def start(requested: str | None) -> int:
+    daemon: subprocess.Popen | None = None
+
+    def interrupted(*_) -> None:
+        raise StopRequested
+
+    # AC-TV-02 : interrompre un démarrage (la barre le fait quand on annule) ne
+    # doit rien laisser partir vers la télé.
+    for number in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(number, interrupted)
+    try:
+        if read_live_pid(PIDFILE):
+            print("Une diffusion est déjà en cours : `tv-cast stop` pour l'arrêter.", file=sys.stderr)
+            return 1
+        _, renderer = television(load_config())
+        monitor = choose_monitor(requested, list_monitors())
+        try:
+            renderer.state()
+        except (OSError, ProtocolError) as error:
+            print(f"Télé injoignable ({error}). Est-elle allumée ?", file=sys.stderr)
+            return 1
+        daemon = subprocess.Popen([sys.executable, os.path.abspath(__file__), SERVE_MARKER, monitor],
+                                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                  start_new_session=True)
+        print(f"Diffusion de {monitor} vers la télé…", flush=True)
+        hinted = False
+        started = time.monotonic()
+        while daemon.poll() is None:
+            time.sleep(0.2)
+            # AC-TV-05 : seul le processus de diffusion sait que la télé lit *notre* flux.
+            live = read_live_cast(PIDFILE)
+            if live and live.pid == daemon.pid and live.playing:
+                print("La télé lit le flux. `tv-cast stop` pour arrêter.")
+                return 0
+            if not hinted and time.monotonic() - started > 5:
+                print("Si la télé demande une autorisation, acceptez-la avec la télécommande.", flush=True)
+                hinted = True
+    except StopRequested:
+        for number in (signal.SIGTERM, signal.SIGINT):
+            signal.signal(number, signal.SIG_IGN)  # le ménage va à son terme
+        if daemon is not None and daemon.poll() is None:
+            daemon.terminate()
+            try:
+                daemon.wait(timeout=STOP_GRACE)
+            except subprocess.TimeoutExpired:
+                os.killpg(daemon.pid, signal.SIGKILL)
+        print("Démarrage annulé.", file=sys.stderr)
+        return 1
+    if daemon.returncode == ALREADY_CASTING:
+        print("Une diffusion est déjà en cours : `tv-cast stop` pour l'arrêter.", file=sys.stderr)
+        return 1
+    try:
+        with open(LOGFILE) as log:
+            reason = log.read().strip()
+    except OSError:
+        reason = ""
+    print(f"La diffusion n'a pas démarré. {reason}".strip(), file=sys.stderr)
+    return 1
+
+
+def stop() -> int:
+    live = read_live_cast(PIDFILE)
+    if not live:
+        print("Aucune diffusion en cours.")
+        return 0
+    try:
+        os.kill(live.pid, signal.SIGTERM)
+    except (ProcessLookupError, PermissionError):
+        pass
+    deadline = time.monotonic() + STOP_GRACE
+    while read_live_pid(PIDFILE) == live.pid and time.monotonic() < deadline:
+        time.sleep(0.1)
+    if read_live_pid(PIDFILE) != live.pid:
+        print("Diffusion arrêtée.")
+        return 0
+    try:
+        # Le processus de diffusion mène son propre groupe quand `start` l'a lancé :
+        # sa capture part avec lui.
+        if os.getpgid(live.pid) == live.pid:
+            os.killpg(live.pid, signal.SIGKILL)
+        else:
+            os.kill(live.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+    if live.playing:
+        # Tué de force, il n'a pas pu dire à la télé d'arrêter notre flux : on le
+        # fait pour lui. Si elle ne le lisait pas encore, on ne lui demande rien.
+        try:
+            television(load_config())[1].stop()
+        except (OSError, ProtocolError, ConfigError):
+            pass
+    print("Diffusion interrompue de force.", file=sys.stderr)
+    return 1
+
+
+def status() -> int:
+    pid = read_live_pid(PIDFILE)
+    try:
+        state = television(load_config())[1].state()
+    except (OSError, ProtocolError):
+        state = None
+    print(describe_status(pid, state))
+    return 0 if pid else 3
+
+
+def toggle(requested: str | None) -> int:
+    casting = read_cast_monitor(PIDFILE)
+    # AC-TV-07 : arrêter ne demande pas que l'écran existe encore.
+    if requested is not None and requested == casting:
+        return stop()
+    monitor = choose_monitor(requested, list_monitors())
+    actions = {"start": lambda: start(monitor), "stop": stop}
+    for step in toggle_plan(casting, monitor):
+        code = actions[step]()
+        if code != 0:
+            return code
+    return 0
+
+
+def state() -> int:
+    try:
+        load_config()
+        configured = True
+    except ConfigError:
+        configured = False
+    live = read_live_cast(PIDFILE)
+    print(state_json(configured, live.monitor if live else None, bool(live and live.playing)))
+    return 0
+
+
+def main(arguments: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="tv-cast", description="Diffuse un écran du PC vers la télé en DLNA.")
+    commands = parser.add_subparsers(dest="command", required=True)
+    for name, text in (("start", "diffuser un écran (par défaut celui qui a le focus)"),
+                       ("toggle", "démarrer, arrêter, ou changer d'écran diffusé")):
+        monitor_parser = commands.add_parser(name, help=text)
+        monitor_parser.add_argument("monitor", nargs="?", metavar="ÉCRAN", help="nom Hyprland de l'écran, ex. DP-3")
+    commands.add_parser("stop", help="arrêter la diffusion")
+    commands.add_parser("status", help="dire si une diffusion tourne et l'état de la télé")
+    commands.add_parser("state", help="état local en JSON, pour la barre")
+    serve_parser = commands.add_parser(SERVE_MARKER)
+    serve_parser.add_argument("monitor")
+    options = parser.parse_args(arguments)
+    try:
+        if options.command == "start":
+            return start(options.monitor)
+        if options.command == "toggle":
+            return toggle(options.monitor)
+        if options.command == "stop":
+            return stop()
+        if options.command == "status":
+            return status()
+        if options.command == "state":
+            return state()
+        return serve(options.monitor)
+    except (ConfigError, ValueError) as error:
+        print(f"tv-cast : {error}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

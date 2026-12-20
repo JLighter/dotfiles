@@ -278,6 +278,65 @@ cache tant que la barre l'utilise.
 Tests : `node --test tests/` et `python3 -I -B -m unittest discover -s tests`,
 depuis le dossier du plugin.
 
+### Diffusion d'un écran vers la télé
+
+`tv-cast` envoie un écran du poste, avec le son, vers une télé du réseau local
+en DLNA : `gpu-screen-recorder` capture l'écran en MPEG-TS (H.264 + AAC), un
+serveur HTTP local le sert à la télé seule, et le MediaRenderer de la télé
+reçoit l'ordre de le lire. Aucun logiciel à installer côté télé. Compter trois
+à quatre secondes de décalage, imposées par la télé : c'est fait pour montrer
+un écran ou regarder une vidéo, pas pour travailler à la souris sur la télé.
+
+Dans le panneau d'affichage de la barre, chaque ligne d'écran porte un bouton
+de diffusion entre la coche et l'étoile : un clic diffuse cet écran, un second
+arrête, un clic sur un autre écran prend le relais une fois la lecture lancée.
+Tant que la télé n'a pas commencé à lire (elle attend par exemple qu'on
+l'autorise), un second clic annule. En ligne de commande :
+`tv-cast start [ÉCRAN]`, `tv-cast toggle [ÉCRAN]`, `tv-cast stop`,
+`tv-cast status`.
+
+| Fichier                                                          | Rôle                                  |
+| ---------------------------------------------------------------- | ------------------------------------- |
+| `dot_local/bin/executable_tv-cast`                               | l'outil, Python sans dépendance       |
+| `dot_config/omarchy/plugins/local.menubar/Displays.qml`          | le bouton, dans chaque ligne d'écran  |
+| `dot_config/omarchy/plugins/local.menubar/DisplayCastModel.js`   | la logique du bouton, testable seule  |
+
+**Rien de propre au réseau n'est dans le dépôt**, qui est public. Deux gestes
+restent à faire à la main sur chaque machine :
+
+```sh
+mkdir -p ~/.config/tv-cast
+echo '{"tv_host": "<adresse ou nom de la télé>"}' > ~/.config/tv-cast/config.json
+sudo ufw allow from <adresse de la télé> to any port 8790 proto tcp comment tv-cast
+```
+
+Sans le fichier de configuration, le bouton n'apparaît pas. Sans la règle de
+pare-feu, il apparaît mais la diffusion échoue : c'est la télé qui vient
+chercher le flux sur le poste, et elle n'y parvient pas. La règle n'ouvre le
+port qu'à la télé, et `tv-cast` coupe de son côté tout autre appareil. Une
+adresse fixe pour la télé (bail DHCP réservé sur la box) évite de refaire ces
+deux gestes. À la première diffusion, la télé demande d'autoriser l'appareil :
+accepter à la télécommande.
+
+Fluidité : la capture se fait à 60 images/s. Pendant une diffusion, la barre
+suspend son relevé périodique des écrans, parce que lire leur luminosité en DDC
+fige la capture un tiers de seconde à chaque fois (mesuré : c'était la cause
+des images figées). Ouvrir le panneau ou y régler un écran relit encore cet
+état, une fois. Limite connue : la capture n'est pas synchronisée avec l'écran,
+donc un contenu à 60 images/s sur un écran à 144 Hz perd des images par
+moments ; jusqu'à 30 images/s, rien n'est perdu.
+
+Dépendances : `gpu-screen-recorder` et `hyprctl` (livrés par Omarchy),
+`python`, et `notify-send` (libnotify) pour signaler un échec lancé depuis la
+barre. Comme pour WireGuard, une modification de `Displays.qml` demande un
+`omarchy restart shell`.
+
+Tests : `python3 -I -B tests/test_tv_cast.py` depuis la racine du dépôt (une
+fausse télé DLNA locale, aucun réseau), et `node --test tests/` depuis le
+dossier du plugin. Les critères `AC-TV-01` à `AC-TV-15` sont listés en tête de
+l'outil et de `tests/DisplayCastModel.test.js` ; `AC-TV-09` vérifie qu'aucune
+adresse de réseau privé n'entre dans ces sources.
+
 ## Claude Code
 
 `dot_claude/` versionne ce qui est *réglage* — `settings.json`, agents, skills,
